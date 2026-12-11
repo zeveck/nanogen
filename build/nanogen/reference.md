@@ -587,8 +587,17 @@ SKILL.md's table.
   match any entry in `.nanogen-history.jsonl` (exact match only,
   no prefix search, because an ambiguous continuation would
   round-trip the wrong `thoughtSignature` and Gemini would 400).
-- **E_CONTINUE_NO_SIGNATURE** — The prior entry has
-  `thoughtSignature: null`. This happens if it was produced by a
+- **E_CONTINUE_MISSING_SIGNATURE** — The prior entry keeps its
+  `thoughtSignature` in `.nanogen-history/<id>.sig` beside the
+  history, and that file is missing or no longer matches. Either
+  the folder wasn't moved or kept along with
+  `.nanogen-history.jsonl`, or the signature was pruned (only the
+  newest 20 are kept; `NANOGEN_HISTORY_SIGNATURES` changes that),
+  or a later generation with the same id replaced it. Edit the
+  image with `--image` instead, or regenerate it and continue from
+  the new id.
+- **E_CONTINUE_NO_SIGNATURE** — The prior entry has no
+  `thoughtSignature`. This happens if it was produced by a
   non-Gemini-3 model, a legacy CLI version, or a refusal path.
   Regenerate the prior turn with a Gemini-3 model and continue
   from the fresh row.
@@ -667,6 +676,12 @@ NOT call `process.loadEnvFile`, because that API throws on missing
 files and does not overwrite an already-set empty value (common
 CI failure mode: `GEMINI_API_KEY=""` silently blocks `.env` from
 supplying a real value).
+
+### Optional
+
+| Var | Purpose |
+|---|---|
+| `NANOGEN_HISTORY_SIGNATURES` | How many signature files to keep in `.nanogen-history/` (newest first). Default 20; `all` keeps every one. |
 
 ### Test-only
 

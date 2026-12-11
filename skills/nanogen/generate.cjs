@@ -8,7 +8,7 @@
 // Release version (CalVer YYYY.M.D). Keep in sync with package.json,
 // skills/.claude-plugin/plugin.json, and the first "## v" heading in CHANGELOG.md
 // (tests/test_version.cjs enforces this).
-const NANOGEN_VERSION = "2026.12.11";
+const NANOGEN_VERSION = "2026.12.11.2";
 
 const fs = require("fs");
 const path = require("path");
@@ -794,7 +794,9 @@ function printHelp() {
     "  --history-continue <id>  Continue an earlier generation as a",
     "                           multi-turn edit (round-trips the prior",
     "                           thoughtSignature). Mutually exclusive",
-    "                           with --history-parent.",
+    "                           with --history-parent. Signatures are kept",
+    "                           in .nanogen-history/ (the newest " + DEFAULT_HISTORY_SIGNATURES + ";",
+    "                           env NANOGEN_HISTORY_SIGNATURES=<n>|all).",
     "  --transparent            Transparent background. Requires --output",
     "                           ending in .png. Nano Banana 3 makes it",
     "                           natively (soft edges); other models use",
@@ -1103,10 +1105,15 @@ function resolveContinuation(args, cwd) {
       `--history-continue entry "${priorEntry.id}" was refused (${priorEntry.refusalReason}); cannot continue`);
   }
   // 4. No thoughtSignature on prior entry → cannot round-trip a sig.
-  if (priorEntry.thoughtSignature === null || priorEntry.thoughtSignature === undefined) {
+  // Newer rows keep it in .nanogen-history/<id>.sig; older rows inline.
+  const sigResult = loadThoughtSignature(priorEntry, cwd);
+  if (!sigResult.ok) return sigResult;
+  if (sigResult.signature === null) {
     return fail("E_CONTINUE_NO_SIGNATURE",
       `--history-continue entry "${priorEntry.id}" has no thoughtSignature; cannot continue (pre-Gemini-3 or non-continuable response)`);
   }
+  priorEntry = Object.assign({}, priorEntry,
+    { thoughtSignature: sigResult.signature });
   // 5. Read the prior output file. History stores output as the path the
   // user gave; we resolve relative to cwd here (matching how appendHistory
   // ran).
@@ -1734,8 +1741,21 @@ function mapHttpError(status, body) {
 //
 // On write failure (EACCES/EROFS/etc.) we return a {warning} from
 // appendHistory rather than fail the whole invocation.
+//
+// thoughtSignatures are large (1-6 MB for a 1K image, ~21 MB at 8K), so
+// they are NOT stored in the JSONL. appendHistory writes each one to its
+// own file in .nanogen-history/ beside the history file, named by the
+// entry id (one file per id: regenerating the same output replaces it,
+// which matches resolveContinuation using the last successful row), and
+// the row records `thoughtSignatureFile` + `thoughtSignatureSha256`. Only
+// --history-continue reads it back. Rows written before v2026.12.11.2
+// carry `thoughtSignature` inline and still continue. Only the newest
+// NANOGEN_HISTORY_SIGNATURES signature files (default 20, "all" keeps
+// every one) are kept; older ones are deleted after each write.
 
 const HISTORY_FILE = ".nanogen-history.jsonl";
+const HISTORY_SIG_DIR = ".nanogen-history";
+const DEFAULT_HISTORY_SIGNATURES = 20;
 
 // Derive a deterministic history id from --output. Same output path → same
 // id. Distinct paths that slugify to the same string get different ids
@@ -1755,19 +1775,125 @@ function deriveHistoryId(args) {
   return (slug.length > 0 ? slug + "-" : "") + sha;
 }
 
+// File name (inside HISTORY_SIG_DIR) for an entry id's signature. Derived
+// ids are already filename-safe; a --history-id that isn't is hashed.
+function signatureFileName(id) {
+  const s = String(id);
+  if (/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/.test(s)) return s + ".sig";
+  return crypto.createHash("sha1").update(s).digest("hex") + ".sig";
+}
+
+// How many signature files to keep: NANOGEN_HISTORY_SIGNATURES, a
+// positive integer or "all". Anything else → the default.
+function historySignatureLimit() {
+  const raw = String(process.env.NANOGEN_HISTORY_SIGNATURES || "").trim();
+  if (raw.toLowerCase() === "all") return Infinity;
+  if (/^\d+$/.test(raw) && Number(raw) > 0) return Number(raw);
+  return DEFAULT_HISTORY_SIGNATURES;
+}
+
+// Delete all but the newest `keep` signature files (by mtime). `justWrote`
+// always survives. Best-effort: errors are ignored.
+function pruneSignatureFiles(sigDir, keep, justWrote) {
+  if (!Number.isFinite(keep)) return;
+  let files;
+  try {
+    files = fs.readdirSync(sigDir).filter((f) => f.endsWith(".sig"));
+  } catch (_) {
+    return;
+  }
+  if (files.length <= keep) return;
+  const withTimes = [];
+  for (const f of files) {
+    try {
+      withTimes.push({ f, t: fs.statSync(path.join(sigDir, f)).mtimeMs });
+    } catch (_) { /* vanished */ }
+  }
+  withTimes.sort((a, b) =>
+    (b.f === justWrote) - (a.f === justWrote) || b.t - a.t);
+  for (const { f } of withTimes.slice(keep)) {
+    try { fs.unlinkSync(path.join(sigDir, f)); } catch (_) { /* ignore */ }
+  }
+}
+
 // Best-effort append. Returns {ok: true} on success or
-// {warning: "..."} on EACCES/EROFS/etc — never throws.
+// {warning: "..."} on EACCES/EROFS/etc — never throws. An inline
+// entry.thoughtSignature is moved to .nanogen-history/<id>.sig; the row
+// written records thoughtSignatureFile + thoughtSignatureSha256 instead
+// (both null when there is no signature, or it could not be saved).
 function appendHistory(entry, cwd) {
   const dir = cwd || process.cwd();
-  const line = JSON.stringify(entry) + "\n";
+  const warnings = [];
+  const sig = entry.thoughtSignature;
+  let sigFile = null;
+  let sigSha = null;
+  if (typeof sig === "string" && sig.length > 0) {
+    const name = signatureFileName(entry.id);
+    const sigDir = path.join(dir, HISTORY_SIG_DIR);
+    const tmp = path.join(sigDir, `${name}.${process.pid}.tmp`);
+    try {
+      fs.mkdirSync(sigDir, { recursive: true });
+      fs.writeFileSync(tmp, sig);
+      fs.renameSync(tmp, path.join(sigDir, name));
+      sigFile = HISTORY_SIG_DIR + "/" + name;
+      sigSha = crypto.createHash("sha256").update(sig).digest("hex");
+      pruneSignatureFiles(sigDir, historySignatureLimit(), name);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch (_) { /* ignore */ }
+      warnings.push("could not save thoughtSignature: " +
+        (err && err.message || String(err)));
+    }
+  }
+  const row = {};
+  for (const [k, v] of Object.entries(entry)) {
+    if (k === "thoughtSignature") {
+      row.thoughtSignatureFile = sigFile;
+      row.thoughtSignatureSha256 = sigSha;
+    } else {
+      row[k] = v;
+    }
+  }
+  const line = JSON.stringify(row) + "\n";
   try {
     fs.appendFileSync(path.join(dir, HISTORY_FILE), line, { flag: "a" });
-    return { ok: true };
   } catch (err) {
-    return {
-      warning: "could not append: " + (err && err.message || String(err)),
-    };
+    warnings.push("could not append: " + (err && err.message || String(err)));
   }
+  return warnings.length ? { warning: warnings.join("; ") } : { ok: true };
+}
+
+// The signature for a history row, for --history-continue. Old rows carry
+// it inline; newer rows point at .nanogen-history/<file>. Returns
+// {ok, signature} (signature null when the row has none) or a fail().
+function loadThoughtSignature(entry, cwd) {
+  if (typeof entry.thoughtSignature === "string" && entry.thoughtSignature) {
+    return { ok: true, signature: entry.thoughtSignature };
+  }
+  if (typeof entry.thoughtSignatureFile !== "string" ||
+      !entry.thoughtSignatureFile) {
+    return { ok: true, signature: null };
+  }
+  // Only ever read from .nanogen-history/ beside the history file.
+  const name = path.basename(entry.thoughtSignatureFile);
+  const rel = HISTORY_SIG_DIR + "/" + name;
+  const full = path.join(cwd || process.cwd(), HISTORY_SIG_DIR, name);
+  let signature;
+  try {
+    signature = fs.readFileSync(full, "utf8");
+  } catch (err) {
+    return fail("E_CONTINUE_MISSING_SIGNATURE",
+      `--history-continue entry "${entry.id}" keeps its thoughtSignature in "${rel}", which is missing or unreadable (${err && err.code || "error"}). ` +
+      `Keep the ${HISTORY_SIG_DIR}/ folder beside ${HISTORY_FILE}; only the newest signatures are kept (NANOGEN_HISTORY_SIGNATURES). ` +
+      `Edit the image with --image instead, or regenerate it and continue from the new id.`);
+  }
+  if (typeof entry.thoughtSignatureSha256 === "string" &&
+      crypto.createHash("sha256").update(signature).digest("hex") !==
+        entry.thoughtSignatureSha256) {
+    return fail("E_CONTINUE_MISSING_SIGNATURE",
+      `--history-continue entry "${entry.id}": "${rel}" holds a different thoughtSignature than this entry recorded (replaced by a later generation with the same id?). ` +
+      `Edit the image with --image instead, or regenerate it and continue from the new id.`);
+  }
+  return { ok: true, signature };
 }
 
 // Tolerant reader: missing file → []; malformed lines silently skipped.
@@ -3284,6 +3410,9 @@ module.exports = {
   deriveHistoryId,
   normalizedExtFormat,
   HISTORY_FILE,
+  HISTORY_SIG_DIR,
+  DEFAULT_HISTORY_SIGNATURES,
+  loadThoughtSignature,
   // Sub-plan 2 Phase 2:
   resolveContinuation,
   buildContinuationRequestFromMaterials,

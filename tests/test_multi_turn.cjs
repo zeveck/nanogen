@@ -642,4 +642,104 @@ test("magic-byte fallback: outputFormat=null but bytes are PNG → continuation 
   }
 });
 
+// ---------------------------------------------------------------------------
+// (17) Signatures kept beside the history in .nanogen-history/ (issue #7).
+// ---------------------------------------------------------------------------
+
+function sidecarRow(id, output, sigFile, sig) {
+  const crypto = require("node:crypto");
+  return JSON.stringify({
+    id, timestamp: "2026-12-11T12:00:00.000Z", prompt: "cat", output,
+    params: { model: "gemini-3.1-flash-image", aspectRatio: "1:1",
+      imageSize: "1K", thinkingLevel: null, seed: null, temperature: null,
+      styles: [] },
+    parentId: null, bytes: 67, outputFormat: "png", outputExtension: "png",
+    refusalReason: null,
+    thoughtSignatureFile: sigFile,
+    thoughtSignatureSha256: sig === null ? null
+      : crypto.createHash("sha256").update(sig).digest("hex"),
+  }) + "\n";
+}
+
+function continueDry(dir, id) {
+  return spawnSync(process.execPath, [CLI,
+    "--history-continue", id, "--prompt", "add a hat",
+    "--output", "result.png", "--dry-run",
+  ], { cwd: dir, env: cleanEnv({ GEMINI_API_KEY: "" }), encoding: "utf8" });
+}
+
+test("sidecar row: continuation reads the signature from .nanogen-history/", () => {
+  const dir = makeScratchCwd(null);
+  try {
+    fs.writeFileSync(path.join(dir, ".nanogen-history.jsonl"),
+      sidecarRow("cat-abc12345", "cat.png", ".nanogen-history/cat-abc12345.sig", "sig-abc"));
+    fs.mkdirSync(path.join(dir, ".nanogen-history"));
+    fs.writeFileSync(path.join(dir, ".nanogen-history", "cat-abc12345.sig"), "sig-abc");
+    const res = continueDry(dir, "cat-abc12345");
+    assert.equal(res.status, 0, `stdout=${res.stdout} stderr=${res.stderr}`);
+    const j = JSON.parse(res.stdout.trim());
+    // Same request as the old inline-signature golden.
+    const golden = loadGoldenExpanded("request-continue-basic.json");
+    assert.deepStrictEqual(j.body, golden.body);
+  } finally {
+    rmScratch(dir);
+  }
+});
+
+test("old and new rows in one history: both continue", () => {
+  // fixture-history-continuable.jsonl has inline signatures (pre-#7 rows).
+  const dir = makeScratchCwd("fixture-history-continuable.jsonl");
+  try {
+    fs.appendFileSync(path.join(dir, ".nanogen-history.jsonl"),
+      sidecarRow("dog-new", "dog.png", ".nanogen-history/dog-new.sig", "sig-new"));
+    fs.mkdirSync(path.join(dir, ".nanogen-history"));
+    fs.writeFileSync(path.join(dir, ".nanogen-history", "dog-new.sig"), "sig-new");
+    const a = continueDry(dir, "cat-abc12345");
+    assert.equal(a.status, 0, a.stdout + a.stderr);
+    assert.equal(JSON.parse(a.stdout).body.contents[1].parts[0].thoughtSignature, "sig-abc");
+    const b = continueDry(dir, "dog-new");
+    assert.equal(b.status, 0, b.stdout + b.stderr);
+    assert.equal(JSON.parse(b.stdout).body.contents[1].parts[0].thoughtSignature, "sig-new");
+  } finally {
+    rmScratch(dir);
+  }
+});
+
+test("E_CONTINUE_MISSING_SIGNATURE when the sidecar file is gone (clear error, no crash)", () => {
+  const dir = makeScratchCwd(null);
+  try {
+    fs.writeFileSync(path.join(dir, ".nanogen-history.jsonl"),
+      sidecarRow("cat-abc12345", "cat.png", ".nanogen-history/cat-abc12345.sig", "sig-abc"));
+    const res = continueDry(dir, "cat-abc12345");
+    assert.equal(res.status, 1, `stdout=${res.stdout} stderr=${res.stderr}`);
+    const j = JSON.parse(res.stdout.trim());
+    assert.equal(j.code, "E_CONTINUE_MISSING_SIGNATURE");
+    assert.match(j.error, /\.nanogen-history\/cat-abc12345\.sig/);
+    assert.match(j.error, /--image/);
+    assert.equal(res.stderr, "", "no stack trace");
+  } finally {
+    rmScratch(dir);
+  }
+});
+
+test("moving the history together with its folder keeps continuation working", () => {
+  const dir = makeScratchCwd(null);
+  const moved = fs.mkdtempSync(path.join(os.tmpdir(), "nanogen-mt-moved-"));
+  try {
+    fs.writeFileSync(path.join(dir, ".nanogen-history.jsonl"),
+      sidecarRow("cat-abc12345", "cat.png", ".nanogen-history/cat-abc12345.sig", "sig-abc"));
+    fs.mkdirSync(path.join(dir, ".nanogen-history"));
+    fs.writeFileSync(path.join(dir, ".nanogen-history", "cat-abc12345.sig"), "sig-abc");
+    fs.rmSync(moved, { recursive: true });
+    fs.renameSync(dir, moved);
+    const res = continueDry(moved, "cat-abc12345");
+    assert.equal(res.status, 0, `stdout=${res.stdout} stderr=${res.stderr}`);
+    assert.equal(JSON.parse(res.stdout).body.contents[1].parts[0].thoughtSignature, "sig-abc");
+  } finally {
+    rmScratch(dir);
+    rmScratch(moved);
+  }
+});
+
 runAll();
+

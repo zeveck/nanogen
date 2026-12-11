@@ -189,6 +189,17 @@ automatically — you just keep talking.
 |:---:|:---:|:---:|
 | <img src="docs/images/apple.jpg" width="240"> | <img src="docs/images/apple-green.jpg" width="240"> | <img src="docs/images/apple-green-leaf.jpg" width="240"> |
 
+To do this, nanogen keeps a small history of what it made in
+`.nanogen-history.jsonl`, plus a `.nanogen-history/` folder beside it with
+what Gemini needs to pick up where it left off (for your 20 most recent
+images; set `NANOGEN_HISTORY_SIGNATURES` to keep more). They're local working
+files: keep them together, and add both to your `.gitignore`:
+
+```
+.nanogen-history.jsonl
+.nanogen-history/
+```
+
 ---
 
 ## Install

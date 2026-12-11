@@ -71,6 +71,24 @@ Successful or refused invocations append one line to
 set. The tolerant reader (`readHistory()`) silently skips malformed
 lines so concurrent interleaves cannot corrupt the log.
 
+**Signatures live beside the history.** Each image's `thoughtSignature`
+(what `--history-continue` sends back to Gemini) is large: 1 to 6 MB
+for a 1K image, about 21 MB at 8K. So it is saved in its own file,
+`.nanogen-history/<id>.sig`, next to `.nanogen-history.jsonl`, and the
+history row just names that file. The history stays a few hundred bytes
+per image. Regenerating the same `--output` replaces its file, and only
+the newest 20 signature files are kept (older ones are deleted when a
+new one is saved), so continue recent images; an older one can still be
+edited with `--image`. Set `NANOGEN_HISTORY_SIGNATURES` to a number to
+keep more or fewer, or to `all` to keep every one. Move or delete the
+history and the folder together. Rows written before v2026.12.11.2 keep
+their signature inline and still continue.
+
+Both are local working files; add them to `.gitignore`:
+
+    .nanogen-history.jsonl
+    .nanogen-history/
+
 Schema (success):
 
     {
@@ -93,7 +111,8 @@ Schema (success):
       "outputFormat": "png",          // from actual API MIME, not extension
       "outputExtension": "png",       // from --output path
       "refusalReason": null,
-      "thoughtSignature": null        // round-tripped across turns
+      "thoughtSignatureFile": ".nanogen-history/apple-deadbeef.sig", // or null
+      "thoughtSignatureSha256": "<hex>" // checked when continuing; or null
       // "inputImages": [...]         // present only when --image given
     }
 
@@ -131,6 +150,12 @@ that declares either key. The reader is a hand-rolled parser — we do
 NOT call `process.loadEnvFile`, which (a) throws on missing files and
 (b) does not overwrite an already-set empty value (common CI failure
 mode: `GEMINI_API_KEY=""` blocks `.env` from supplying a real value).
+
+### Optional
+
+| Var | Purpose |
+|-----|---------|
+| `NANOGEN_HISTORY_SIGNATURES` | How many signature files to keep in `.nanogen-history/` (newest first). Default 20; `all` keeps every one. |
 
 ### Testing / env overrides (not in `--help`)
 
@@ -309,7 +334,8 @@ the prior entry.
 | `E_CONTINUE_WITH_PARENT` | Both `--history-continue` and `--history-parent` given. `--history-continue` already implies a parent relationship. |
 | `E_CONTINUE_UNKNOWN_ID` | The id is not in `.nanogen-history.jsonl` (exact match only). |
 | `E_CONTINUE_REFUSED_ENTRY` | The prior entry was refused (`refusalReason` non-null). No image + no signature → not continuable. |
-| `E_CONTINUE_NO_SIGNATURE` | The prior entry has `thoughtSignature: null` (legacy row, or non-Gemini-3 model). |
+| `E_CONTINUE_NO_SIGNATURE` | The prior entry has no signature (legacy row, or non-Gemini-3 model). |
+| `E_CONTINUE_MISSING_SIGNATURE` | The prior entry's signature file in `.nanogen-history/` is missing (folder not moved with the history, or pruned: only the newest 20 are kept) or was replaced. Edit the image with `--image`, or regenerate and continue from the new id. |
 | `E_CONTINUE_MISSING_OUTPUT` | The file path in the prior entry's `output` field no longer exists on disk. |
 | `E_CONTINUE_UNKNOWN_MIME` | The prior entry's `outputFormat` is missing/unknown AND a magic-byte probe on the bytes cannot identify the format. |
 

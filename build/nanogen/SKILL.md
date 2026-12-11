@@ -305,7 +305,12 @@ The success JSON includes a `chroma` block with quality signals:
 History ids come from `.nanogen-history.jsonl` in the caller's cwd
 (one JSONL row per successful or refused invocation).
 `--history-continue` is exactly one turn deep; longer chains happen
-by continuing from the newly-created row.
+by continuing from the newly-created row. The signatures continuation
+needs are kept in `.nanogen-history/` beside it (only the newest 20;
+`NANOGEN_HISTORY_SIGNATURES=<n>|all` changes that), so the history and
+that folder move or get deleted together, and older images are edited
+with `--image` instead. Both are local working files: suggest adding
+`.nanogen-history.jsonl` and `.nanogen-history/` to `.gitignore`.
 
 ## 5. Refusal recovery
 
@@ -380,6 +385,7 @@ One-line recovery hints. Longer root-cause paragraphs live in
 | Code | Recovery |
 |---|---|
 | `E_CONTINUE_UNKNOWN_ID` | Id not in `.nanogen-history.jsonl`; `tail -1` the file for a valid id. |
+| `E_CONTINUE_MISSING_SIGNATURE` | The entry's signature file in `.nanogen-history/` is gone (pruned, or the folder wasn't kept with the history) or was replaced. Edit the image with `--image`, or regenerate and continue from the new id. |
 | `E_CONTINUE_NO_SIGNATURE` | Prior entry has no `thoughtSignature` (legacy row or non-Gemini-3 model) — re-generate fresh and continue from that. |
 | `E_CONTINUE_REFUSED_ENTRY` | The prior entry was refused; there is nothing to continue. Generate a successful turn first. |
 | `E_CONTINUE_MISSING_OUTPUT` | Prior output file was deleted; re-run the prior turn, then continue from the fresh id. |

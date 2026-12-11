@@ -175,6 +175,13 @@ function readHistoryFile(cwd) {
   return txt.split("\n").filter(Boolean).map((l) => JSON.parse(l));
 }
 
+// Rows keep their thoughtSignature in .nanogen-history/<file>, not inline.
+function rowSignature(cwd, row) {
+  assert.ok(!("thoughtSignature" in row), "row must not carry the signature inline");
+  if (row.thoughtSignatureFile === null) return null;
+  return fs.readFileSync(path.join(cwd, row.thoughtSignatureFile), "utf8");
+}
+
 // ---------------------------------------------------------------------------
 // Test runner
 // ---------------------------------------------------------------------------
@@ -354,7 +361,7 @@ test("thoughtSignature round-trip: history row contains sig-abc", async () => {
     assert.equal(r.status, 0, `stderr=${r.stderr}; stdout=${r.stdout}`);
     const rows = readHistoryFile(tmp);
     assert.equal(rows.length, 1);
-    assert.equal(rows[0].thoughtSignature, "sig-abc");
+    assert.equal(rowSignature(tmp, rows[0]), "sig-abc");
   } finally {
     await closeMock(mock);
     rmTmp(tmp);
@@ -528,7 +535,7 @@ test("round-trip: invocation 2 sends prior thoughtSignature in continuation body
     // Inspect history: capture the id AND verify sig persisted.
     const rowsAfter1 = readHistoryFile(tmp);
     assert.equal(rowsAfter1.length, 1, "exactly one history row after call 1");
-    assert.equal(rowsAfter1[0].thoughtSignature, "sig-xyz",
+    assert.equal(rowSignature(tmp, rowsAfter1[0]), "sig-xyz",
       "history[0].thoughtSignature must persist the mock-returned sig");
     const firstId = rowsAfter1[0].id;
     assert.ok(typeof firstId === "string" && firstId.length > 0);
@@ -553,7 +560,7 @@ test("round-trip: invocation 2 sends prior thoughtSignature in continuation body
 
     const rowsAfter2 = readHistoryFile(tmp);
     assert.equal(rowsAfter2.length, 2, "two history rows after call 2");
-    assert.equal(rowsAfter2[1].thoughtSignature, "sig-def",
+    assert.equal(rowSignature(tmp, rowsAfter2[1]), "sig-def",
       "history[1].thoughtSignature must be the second mock sig");
     assert.equal(rowsAfter2[1].parentId, firstId,
       "history[1].parentId must equal invocation 1's id");
@@ -668,7 +675,7 @@ test("continuation refused by SAFETY on second turn: E_REFUSED; prior output int
     assert.ok(fs.existsSync(out1));
     const rows1 = readHistoryFile(tmp);
     assert.equal(rows1.length, 1);
-    assert.equal(rows1[0].thoughtSignature, "sig-ok");
+    assert.equal(rowSignature(tmp, rows1[0]), "sig-ok");
     const firstId = rows1[0].id;
 
     const r2 = await runCLI(

@@ -466,4 +466,194 @@ test("history write failure → historyWarning in stdout JSON, exit 0", async ()
   }
 });
 
+// ---------------------------------------------------------------------------
+// thoughtSignature sidecars (.nanogen-history/<id>.sig) — issue #7
+// ---------------------------------------------------------------------------
+
+function withSigLimit(value, fn) {
+  const prev = process.env.NANOGEN_HISTORY_SIGNATURES;
+  if (value === undefined) delete process.env.NANOGEN_HISTORY_SIGNATURES;
+  else process.env.NANOGEN_HISTORY_SIGNATURES = value;
+  try { return fn(); } finally {
+    if (prev === undefined) delete process.env.NANOGEN_HISTORY_SIGNATURES;
+    else process.env.NANOGEN_HISTORY_SIGNATURES = prev;
+  }
+}
+
+function sigEntry(id, sig) {
+  return { id, prompt: "p", output: id + ".png", refusalReason: null,
+    thoughtSignature: sig };
+}
+
+test("sidecar: signature goes to .nanogen-history/<id>.sig; the row stays small", () => {
+  const tmp = mkTmp();
+  try {
+    const big = "S".repeat(2 * 1024 * 1024); // 2 MB, like a real 1K signature
+    assert.deepEqual(GEN.appendHistory(sigEntry("hero-1234abcd", big), tmp), { ok: true });
+    const histSize = fs.statSync(path.join(tmp, ".nanogen-history.jsonl")).size;
+    assert.ok(histSize < 1024, `history row must be small; got ${histSize} bytes`);
+    const sidecar = path.join(tmp, ".nanogen-history", "hero-1234abcd.sig");
+    assert.equal(fs.readFileSync(sidecar, "utf8"), big);
+    const [row] = GEN.readHistory(tmp);
+    assert.ok(!("thoughtSignature" in row), "no inline signature in new rows");
+    assert.equal(row.thoughtSignatureFile, ".nanogen-history/hero-1234abcd.sig");
+    assert.match(row.thoughtSignatureSha256, /^[0-9a-f]{64}$/);
+    const loaded = GEN.loadThoughtSignature(row, tmp);
+    assert.equal(loaded.ok, true);
+    assert.equal(loaded.signature, big);
+    // No temp files left behind.
+    assert.deepEqual(fs.readdirSync(path.join(tmp, ".nanogen-history")), ["hero-1234abcd.sig"]);
+  } finally {
+    rmTmp(tmp);
+  }
+});
+
+test("sidecar: entries without a signature record nulls and create no folder", () => {
+  const tmp = mkTmp();
+  try {
+    GEN.appendHistory({ id: "r-1", refusalReason: "finish:SAFETY", thoughtSignature: null }, tmp);
+    const [row] = GEN.readHistory(tmp);
+    assert.equal(row.thoughtSignatureFile, null);
+    assert.equal(row.thoughtSignatureSha256, null);
+    assert.ok(!("thoughtSignature" in row));
+    assert.equal(fs.existsSync(path.join(tmp, ".nanogen-history")), false);
+    assert.deepEqual(GEN.loadThoughtSignature(row, tmp), { ok: true, signature: null });
+  } finally {
+    rmTmp(tmp);
+  }
+});
+
+test("sidecar: regenerating the same id replaces its file (one per id)", () => {
+  const tmp = mkTmp();
+  try {
+    GEN.appendHistory(sigEntry("cat-1", "first"), tmp);
+    GEN.appendHistory(sigEntry("cat-1", "second"), tmp);
+    assert.deepEqual(fs.readdirSync(path.join(tmp, ".nanogen-history")), ["cat-1.sig"]);
+    const rows = GEN.readHistory(tmp);
+    assert.equal(GEN.loadThoughtSignature(rows[1], tmp).signature, "second");
+    // The older row's recorded hash no longer matches → clear error, no crash.
+    const old = GEN.loadThoughtSignature(rows[0], tmp);
+    assert.equal(old.ok, false);
+    assert.equal(old.code, "E_CONTINUE_MISSING_SIGNATURE");
+  } finally {
+    rmTmp(tmp);
+  }
+});
+
+test("sidecar: unsafe --history-id is hashed into a safe file name", () => {
+  const tmp = mkTmp();
+  try {
+    GEN.appendHistory(sigEntry("../../evil/id", "sig"), tmp);
+    const [row] = GEN.readHistory(tmp);
+    assert.match(row.thoughtSignatureFile, /^\.nanogen-history\/[0-9a-f]{40}\.sig$/);
+    assert.equal(GEN.loadThoughtSignature(row, tmp).signature, "sig");
+    assert.deepEqual(fs.readdirSync(tmp).sort(), [".nanogen-history", ".nanogen-history.jsonl"]);
+  } finally {
+    rmTmp(tmp);
+  }
+});
+
+test("sidecar: old rows with an inline signature still load", () => {
+  const tmp = mkTmp();
+  try {
+    const row = { id: "old-1", refusalReason: null, thoughtSignature: "inline-sig" };
+    assert.deepEqual(GEN.loadThoughtSignature(row, tmp), { ok: true, signature: "inline-sig" });
+  } finally {
+    rmTmp(tmp);
+  }
+});
+
+test("sidecar: a file reference can't leave .nanogen-history/", () => {
+  const tmp = mkTmp();
+  try {
+    fs.writeFileSync(path.join(tmp, "secret.txt"), "secret");
+    const row = { id: "x", thoughtSignatureFile: "../secret.txt", thoughtSignatureSha256: null };
+    const r = GEN.loadThoughtSignature(row, tmp);
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "E_CONTINUE_MISSING_SIGNATURE");
+  } finally {
+    rmTmp(tmp);
+  }
+});
+
+test("sidecar: can't save the signature → historyWarning, row still written", () => {
+  const tmp = mkTmp();
+  try {
+    // A plain file where the folder should be makes mkdir fail.
+    fs.writeFileSync(path.join(tmp, ".nanogen-history"), "not a folder");
+    const r = GEN.appendHistory(sigEntry("y-1", "sig"), tmp);
+    assert.match(r.warning, /could not save thoughtSignature/);
+    const [row] = GEN.readHistory(tmp);
+    assert.equal(row.id, "y-1");
+    assert.equal(row.thoughtSignatureFile, null);
+  } finally {
+    rmTmp(tmp);
+  }
+});
+
+// Append n signed entries, giving each sidecar a distinct, increasing mtime
+// so "newest" is well defined even when writes land in the same millisecond.
+function appendSigned(tmp, ids) {
+  const base = Date.now() / 1000 - 10000;
+  ids.forEach((id, i) => {
+    GEN.appendHistory(sigEntry(id, "sig-" + id), tmp);
+    const f = path.join(tmp, ".nanogen-history", id + ".sig");
+    if (fs.existsSync(f)) fs.utimesSync(f, base + i, base + i);
+  });
+}
+
+test("pruning: keeps the newest 20 signature files by default", () => {
+  const tmp = mkTmp();
+  try {
+    assert.equal(GEN.DEFAULT_HISTORY_SIGNATURES, 20);
+    const ids = Array.from({ length: 25 }, (_, i) => "img-" + String(i).padStart(2, "0"));
+    withSigLimit(undefined, () => appendSigned(tmp, ids));
+    const left = fs.readdirSync(path.join(tmp, ".nanogen-history")).sort();
+    assert.deepEqual(left, ids.slice(5).map((id) => id + ".sig"));
+    // All 25 rows are still in the history; a pruned one errors clearly.
+    const rows = GEN.readHistory(tmp);
+    assert.equal(rows.length, 25);
+    const pruned = GEN.loadThoughtSignature(rows[0], tmp);
+    assert.equal(pruned.code, "E_CONTINUE_MISSING_SIGNATURE");
+    assert.match(pruned.error, /NANOGEN_HISTORY_SIGNATURES/);
+    assert.equal(GEN.loadThoughtSignature(rows[24], tmp).signature, "sig-img-24");
+  } finally {
+    rmTmp(tmp);
+  }
+});
+
+test("pruning: NANOGEN_HISTORY_SIGNATURES sets the count; 'all' keeps every one", () => {
+  const tmp = mkTmp();
+  const tmp2 = mkTmp();
+  try {
+    withSigLimit("3", () => appendSigned(tmp, ["a", "b", "c", "d", "e"]));
+    assert.deepEqual(fs.readdirSync(path.join(tmp, ".nanogen-history")).sort(),
+      ["c.sig", "d.sig", "e.sig"]);
+    const ids = Array.from({ length: 23 }, (_, i) => "k" + i);
+    withSigLimit("all", () => appendSigned(tmp2, ids));
+    assert.equal(fs.readdirSync(path.join(tmp2, ".nanogen-history")).length, 23);
+    // Nonsense falls back to the default rather than deleting everything.
+    withSigLimit("0", () => appendSigned(tmp2, ["k-last"]));
+    assert.equal(fs.readdirSync(path.join(tmp2, ".nanogen-history")).length, 20);
+  } finally {
+    rmTmp(tmp);
+    rmTmp(tmp2);
+  }
+});
+
+test("pruning: re-generating an old id makes it the newest (kept)", () => {
+  const tmp = mkTmp();
+  try {
+    withSigLimit("2", () => {
+      appendSigned(tmp, ["a", "b"]);
+      GEN.appendHistory(sigEntry("a", "sig-a2"), tmp); // a is rewritten now
+      GEN.appendHistory(sigEntry("c", "sig-c"), tmp);
+    });
+    assert.deepEqual(fs.readdirSync(path.join(tmp, ".nanogen-history")).sort(),
+      ["a.sig", "c.sig"]);
+  } finally {
+    rmTmp(tmp);
+  }
+});
+
 runAll();

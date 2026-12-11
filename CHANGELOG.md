@@ -7,6 +7,27 @@ so on (`v2026.10.11.2`).
 The running version is shown by `--help` and `--version`, and recorded as
 `nanogenVersion` in every JSON result and every `.nanogen-history.jsonl` entry.
 
+## v2026.12.11.2
+
+Smaller history ([#7](https://github.com/zeveck/nanogen/issues/7)):
+
+- Each image's `thoughtSignature` (what `--history-continue` sends back to
+  Gemini; 1 to 6 MB for a 1K image, about 21 MB at 8K) is now saved in its
+  own file, `.nanogen-history/<id>.sig`, beside `.nanogen-history.jsonl`,
+  instead of inside it. History rows are a few hundred bytes again, and the
+  signature is read only when continuing. Rows name the file
+  (`thoughtSignatureFile`) and its SHA-256 (`thoughtSignatureSha256`).
+- Only the newest 20 signature files are kept; regenerating the same output
+  replaces its file. `NANOGEN_HISTORY_SIGNATURES` sets another count, or
+  `all` keeps every one. Older images can still be edited with `--image`.
+- New error `E_CONTINUE_MISSING_SIGNATURE` when a row's signature file is
+  missing (pruned, or the folder wasn't kept with the history) or was
+  replaced.
+- Older histories with inline signatures still continue; they aren't
+  rewritten.
+- Add `.nanogen-history/` to `.gitignore` along with
+  `.nanogen-history.jsonl`.
+
 ## v2026.12.11
 
 Nano Banana 3 ([#6](https://github.com/zeveck/nanogen/issues/6); checked
