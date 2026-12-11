@@ -210,7 +210,7 @@ test("--help names the default model's own alias", () => {
   assert.equal(res.status, 0);
   const line = res.stdout.split("\n").find((l) => l.includes("--model <id|alias>"));
   assert.ok(line, "help must document --model");
-  assert.match(line, /Default: gemini-nano-banana-2\.1 \(alias: flash\)/);
+  assert.match(line, /Default: gemini-nano-banana-3 \(alias: nb3\)/);
 });
 
 test("-h alias prints help", () => {
@@ -286,8 +286,8 @@ test("rule 8: E_SIZE_MODEL_MISMATCH for --size 512 with non-flash-3.1 model", ()
   assertErrorJson(res, "E_SIZE_MODEL_MISMATCH");
 });
 
-test("rule 8: --size 512 is refused on the default Nano Banana 2.1 and Lite", () => {
-  for (const model of [undefined, "lite"]) {
+test("rule 8: --size 512 is refused on the default Nano Banana 3, 2.1 and Lite", () => {
+  for (const model of [undefined, "flash", "lite"]) {
     const argv = ["--prompt", "X", "--output", "foo.png", "--size", "512", "--dry-run"];
     if (model) argv.push("--model", model);
     const res = runCLI(argv);
@@ -297,6 +297,18 @@ test("rule 8: --size 512 is refused on the default Nano Banana 2.1 and Lite", ()
   const ok = runCLI(["--prompt", "X", "--output", "foo.png", "--model", "gemini-3.1-flash-image",
     "--size", "512", "--dry-run"], { env: cleanEnv({ GEMINI_API_KEY: "" }) });
   assert.equal(ok.status, 0, ok.stdout);
+});
+
+test("rule 8: --size 8K is Nano Banana 3 only", () => {
+  const ok = runCLI(["--prompt", "X", "--output", "foo.png", "--size", "8K", "--dry-run"],
+    { env: cleanEnv({ GEMINI_API_KEY: "" }) });
+  assert.equal(ok.status, 0, ok.stdout);
+  assert.equal(parseStdoutJson(ok.stdout).body.generationConfig.imageConfig.imageSize, "8K");
+  for (const model of ["flash", "lite", "pro", "gemini-3.1-flash-image"]) {
+    const res = runCLI(["--prompt", "X", "--output", "foo.png", "--size", "8K", "--model", model, "--dry-run"]);
+    assertErrorJson(res, "E_SIZE_MODEL_MISMATCH");
+    assert.ok(res.stdout.includes("8K needs --model gemini-nano-banana-3"), res.stdout);
+  }
 });
 
 // Rule 9: E_BAD_THINKING
@@ -326,11 +338,12 @@ test("rule 10: thinking levels follow each model's limits", () => {
     if (model) argv.push("--model", model);
     return runCLI(argv, { env: cleanEnv({ GEMINI_API_KEY: "" }) });
   };
-  // Refusals seen from the live API on 2026-11-06.
-  for (const [model, level] of [[undefined, "low"], ["lite", "medium"], ["gemini-3.1-flash-image", "medium"]]) {
+  // Refusals seen from the live API on 2026-11-06 (Nano Banana 3: 2026-12-11).
+  for (const [model, level] of [[undefined, "low"], ["flash", "low"], ["lite", "medium"], ["gemini-3.1-flash-image", "medium"]]) {
     assertErrorJson(run(model, level), "E_THINKING_MODEL_MISMATCH");
   }
-  for (const [model, level] of [[undefined, "minimal"], [undefined, "medium"], ["lite", "minimal"], ["pro", "high"]]) {
+  for (const [model, level] of [[undefined, "minimal"], [undefined, "medium"], [undefined, "high"],
+    ["flash", "medium"], ["lite", "minimal"], ["pro", "high"]]) {
     const res = run(model, level);
     assert.equal(res.status, 0, `${model} ${level}: ${res.stdout}`);
   }
@@ -516,7 +529,8 @@ test("model aliases + default resolve to GA ids in the request URL", () => {
     return m && m[1];
   };
   const cases = [
-    { model: undefined,            expect: "gemini-nano-banana-2.1" }, // default
+    { model: undefined,            expect: "gemini-nano-banana-3" }, // default
+    { model: "nb3",                expect: "gemini-nano-banana-3" },
     { model: "flash",              expect: "gemini-nano-banana-2.1" },
     { model: "lite",               expect: "gemini-3.1-flash-lite-image" },
     { model: "gemini-3.1-flash-image", expect: "gemini-3.1-flash-image" }, // deprecated, still served
@@ -595,7 +609,8 @@ test("--dry-run URL respects NANOGEN_API_BASE override", () => {
 
 test("--transparent: dry-run succeeds with PNG output", () => {
   const res = runCLI(
-    ["--prompt", "a goblin", "--transparent", "--output", "g.png", "--dry-run"],
+    ["--prompt", "a goblin", "--transparent", "--transparent-mode", "chroma-key",
+     "--output", "g.png", "--dry-run"],
     { env: cleanEnv({ GEMINI_API_KEY: "" }) }
   );
   assert.equal(res.status, 0, `stdout=${res.stdout} stderr=${res.stderr}`);
@@ -675,7 +690,7 @@ test("--chroma-tolerance non-integer → E_BAD_CHROMA_TOLERANCE", () => {
 
 test("--transparent-mode unknown value → E_BAD_TRANSPARENT_MODE", () => {
   const res = runCLI(
-    ["--prompt", "X", "--transparent", "--transparent-mode", "native", "--output", "x.png", "--dry-run"],
+    ["--prompt", "X", "--transparent", "--transparent-mode", "alpha", "--output", "x.png", "--dry-run"],
     { env: cleanEnv({ GEMINI_API_KEY: "" }) }
   );
   assertErrorJson(res, "E_BAD_TRANSPARENT_MODE");
@@ -684,7 +699,7 @@ test("--transparent-mode unknown value → E_BAD_TRANSPARENT_MODE", () => {
 test("--transparent with --region → E_TRANSPARENT_REGION_CONFLICT", () => {
   const res = runCLI(
     ["--image", goodPng, "--region", "blue sky", "--transparent",
-      "--output", "x.png", "--dry-run"],
+      "--model", "flash", "--output", "x.png", "--dry-run"],
     { env: cleanEnv({ GEMINI_API_KEY: "" }) }
   );
   assertErrorJson(res, "E_TRANSPARENT_REGION_CONFLICT");
@@ -693,7 +708,7 @@ test("--transparent with --region → E_TRANSPARENT_REGION_CONFLICT", () => {
 test("--transparent edit-mode: dry-run prompt uses 'Replace the background' wording", () => {
   const res = runCLI(
     ["--prompt", "make it dramatic", "--image", goodPng,
-     "--transparent", "--output", "x.png", "--dry-run"],
+     "--transparent", "--transparent-mode", "chroma-key", "--output", "x.png", "--dry-run"],
     { env: cleanEnv({ GEMINI_API_KEY: "" }) }
   );
   assert.equal(res.status, 0, `stdout=${res.stdout} stderr=${res.stderr}`);
@@ -717,6 +732,67 @@ test("--transparent --chroma-key #00ff00: custom color reflected in prompt suffi
     j.body.contents[0].parts[0].text,
     /Solid flat #00ff00 chroma-key background/
   );
+});
+
+test("--transparent on Nano Banana 3 (default): native background, no chroma prompt", () => {
+  const res = runCLI(
+    ["--prompt", "a goblin", "--transparent", "--output", "g.png", "--dry-run"],
+    { env: cleanEnv({ GEMINI_API_KEY: "" }) }
+  );
+  assert.equal(res.status, 0, `stdout=${res.stdout} stderr=${res.stderr}`);
+  const j = parseStdoutJson(res.stdout);
+  assert.equal(j.body.generationConfig.imageConfig.background, "TRANSPARENT");
+  assert.equal(j.body.contents[0].parts[0].text, "a goblin");
+});
+
+test("--transparent on other models stays chroma-key, with no background field", () => {
+  for (const model of ["flash", "lite", "pro", "gemini-3.1-flash-image"]) {
+    const res = runCLI(
+      ["--prompt", "a goblin", "--transparent", "--model", model, "--output", "g.png", "--dry-run"],
+      { env: cleanEnv({ GEMINI_API_KEY: "" }) }
+    );
+    assert.equal(res.status, 0, `${model}: ${res.stdout}`);
+    const j = parseStdoutJson(res.stdout);
+    assert.equal(j.body.generationConfig.imageConfig.background, undefined, model);
+    assert.match(j.body.contents[0].parts[0].text, /Solid flat #ff00ff chroma-key background/, model);
+  }
+});
+
+test("--chroma-key or --chroma-tolerance on Nano Banana 3 picks chroma-key mode", () => {
+  for (const extra of [["--chroma-key", "#00ff00"], ["--chroma-tolerance", "40"]]) {
+    const res = runCLI(
+      ["--prompt", "X", "--transparent", ...extra, "--output", "x.png", "--dry-run"],
+      { env: cleanEnv({ GEMINI_API_KEY: "" }) }
+    );
+    assert.equal(res.status, 0, res.stdout);
+    const j = parseStdoutJson(res.stdout);
+    assert.equal(j.body.generationConfig.imageConfig.background, undefined);
+    assert.match(j.body.contents[0].parts[0].text, /chroma-key background/);
+  }
+});
+
+test("--transparent-mode native: refused on models without it, and with chroma flags", () => {
+  const run = (extra) => runCLI(
+    ["--prompt", "X", "--transparent", "--transparent-mode", "native", ...extra,
+     "--output", "x.png", "--dry-run"],
+    { env: cleanEnv({ GEMINI_API_KEY: "" }) });
+  assertErrorJson(run(["--model", "flash"]), "E_BAD_TRANSPARENT_MODE");
+  assertErrorJson(run(["--chroma-key", "#00ff00"]), "E_BAD_TRANSPARENT_MODE");
+  const ok = run([]);
+  assert.equal(ok.status, 0, ok.stdout);
+});
+
+test("--transparent native allows --region; chroma-key at 8K is refused up front", () => {
+  const region = runCLI(
+    ["--image", goodPng, "--region", "the hat", "--transparent", "--output", "x.png", "--dry-run"],
+    { env: cleanEnv({ GEMINI_API_KEY: "" }) });
+  assert.equal(region.status, 0, region.stdout);
+  assert.equal(parseStdoutJson(region.stdout).body.generationConfig.imageConfig.background, "TRANSPARENT");
+  const chroma8k = runCLI(
+    ["--prompt", "X", "--transparent", "--transparent-mode", "chroma-key", "--size", "8K",
+     "--output", "x.png", "--dry-run"],
+    { env: cleanEnv({ GEMINI_API_KEY: "" }) });
+  assertErrorJson(chroma8k, "E_BAD_TRANSPARENT_MODE");
 });
 
 test("default behavior: prompt does NOT contain chroma-key suffix without --transparent", () => {

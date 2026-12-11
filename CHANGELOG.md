@@ -7,6 +7,30 @@ so on (`v2026.10.11.2`).
 The running version is shown by `--help` and `--version`, and recorded as
 `nanogenVersion` in every JSON result and every `.nanogen-history.jsonl` entry.
 
+## v2026.12.11
+
+Nano Banana 3 ([#6](https://github.com/zeveck/nanogen/issues/6); checked
+against Google's docs and the live API on 2026-12-11):
+
+- The default model is now Nano Banana 3 (`gemini-nano-banana-3`, new
+  alias `nb3`), which Google made generally available on 2026-12-08 and
+  recommends for new projects. It is paid tier only and costs the same as
+  2.1 ($0.0336 / $0.0504 / $0.113 at 1K / 2K / 4K). `flash` still means
+  Nano Banana 2.1, which stays available; `NANOGEN_MODEL=flash` keeps the
+  previous default.
+- `--size 8K` ($0.3402 an image), Nano Banana 3 only. It takes 1K/2K/4K/8K
+  (no 512) and thinking `minimal`/`medium`/`high`; bad combinations fail
+  before the API call.
+- `--transparent` on Nano Banana 3 now asks the model for a transparent
+  background itself (`imageConfig.background: "TRANSPARENT"`), so sprites
+  get soft edges and clean glows instead of a chroma-key fringe, in one
+  call. It also works with `--region`, edits and 8K. If the model returns
+  no transparency, nanogen retries once with chroma key. Other models, and
+  `--transparent-mode chroma-key` or `--chroma-key`/`--chroma-tolerance`,
+  use chroma key as before. New error `E_NATIVE_ALPHA_MISSING`.
+- The per-request timeout is now 5 minutes (was 2), since Google says 4K
+  and 8K at high thinking can take several minutes.
+
 ## v2026.11.6
 
 Model update (checked against Google's docs and the live API on 2026-11-06):

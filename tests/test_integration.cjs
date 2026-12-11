@@ -829,8 +829,9 @@ test("--transparent with JPEG response: history outputFormat png; continuation s
   try {
     const env = { NANOGEN_API_BASE: `http://127.0.0.1:${mock.port}` };
     const r = await runCLI(
-      ["--prompt", "sprite", "--transparent", "--output", "s.png"], env, tmp);
+      ["--prompt", "sprite", "--transparent", "--model", "flash", "--output", "s.png"], env, tmp);
     assert.equal(r.status, 0, `stdout=${r.stdout} stderr=${r.stderr}`);
+    assert.equal(mock.requests.length, 1);
     const written = fs.readFileSync(path.join(tmp, "s.png"));
     assert.equal(written.subarray(1, 4).toString("ascii"), "PNG");
     const [row] = readHistoryFile(tmp);
@@ -842,6 +843,76 @@ test("--transparent with JPEG response: history outputFormat png; continuation s
     assert.equal(r2.status, 0, `stdout=${r2.stdout}`);
     const preview = JSON.parse(r2.stdout);
     assert.equal(preview.body.contents[1].parts[0].inlineData.mimeType, "image/png");
+  } finally {
+    await closeMock(mock);
+    rmTmp(tmp);
+  }
+});
+
+// 12b. Native transparency (Nano Banana 3): the RGBA PNG is written as-is,
+// the request asks for background TRANSPARENT, and nothing is keyed.
+function rgbaPngB64() {
+  const gen = require(CLI);
+  const w = 4, h = 4;
+  const rgba = Buffer.alloc(w * h * 4, 200);
+  for (let i = 3; i < rgba.length; i += 4) rgba[i] = i < 32 ? 0 : 255;
+  return gen.encodeRgbaPng({ width: w, height: h, rgba }).toString("base64");
+}
+
+test("--transparent native: RGBA PNG kept byte-for-byte, one request", async () => {
+  const png = rgbaPngB64();
+  const mock = await makeMock([
+    (req, res) => respondJson(res, 200, successBody({ mimeType: "image/png", data: png })),
+  ]);
+  const tmp = mkTmp();
+  try {
+    const env = { NANOGEN_API_BASE: `http://127.0.0.1:${mock.port}` };
+    const r = await runCLI(["--prompt", "sprite", "--transparent", "--output", "s.png"], env, tmp);
+    assert.equal(r.status, 0, `stdout=${r.stdout} stderr=${r.stderr}`);
+    assert.equal(mock.requests.length, 1);
+    const sent = JSON.parse(mock.requests[0].body);
+    assert.equal(sent.generationConfig.imageConfig.background, "TRANSPARENT");
+    assert.equal(sent.contents[0].parts[0].text, "sprite");
+    assert.ok(fs.readFileSync(path.join(tmp, "s.png")).equals(Buffer.from(png, "base64")));
+    const out = parseLastJsonLine(r.stdout);
+    assert.equal(out.transparentMode, "native");
+    assert.equal(out.native.transparentPercent, 50);
+    assert.equal(out.chroma, undefined);
+    assert.equal(readHistoryFile(tmp)[0].outputFormat, "png");
+  } finally {
+    await closeMock(mock);
+    rmTmp(tmp);
+  }
+});
+
+// 12c. Native came back opaque (a JPEG): fall back to chroma-key once.
+test("--transparent native: opaque result falls back to one chroma-key request", async () => {
+  const magentaJpeg = fs.readFileSync(
+    path.resolve(__dirname, "fixtures", "magenta-8x8.jpg")).toString("base64");
+  const mock = await makeMock([
+    (req, res) => respondJson(res, 200, successBody({ mimeType: "image/jpeg", data: magentaJpeg })),
+  ]);
+  const tmp = mkTmp();
+  try {
+    const env = { NANOGEN_API_BASE: `http://127.0.0.1:${mock.port}` };
+    const r = await runCLI(["--prompt", "sprite", "--transparent", "--no-auto-retry",
+      "--output", "s.png"], env, tmp);
+    assert.equal(r.status, 1, "with --no-auto-retry there is no fallback");
+    assert.equal(parseLastJsonLine(r.stdout).code, "E_NATIVE_ALPHA_MISSING");
+    assert.equal(mock.requests.length, 1);
+
+    const r2 = await runCLI(["--prompt", "sprite", "--transparent", "--output", "s.png"], env, tmp);
+    assert.equal(r2.status, 0, `stdout=${r2.stdout} stderr=${r2.stderr}`);
+    assert.match(r2.stderr, /retrying once with chroma-key/);
+    const fallback = JSON.parse(mock.requests[2].body);
+    assert.equal(fallback.generationConfig.imageConfig.background, undefined);
+    assert.match(fallback.contents[0].parts[0].text, /chroma-key background/);
+    const out = parseLastJsonLine(r2.stdout);
+    assert.equal(out.transparentMode, "chroma-key");
+    assert.match(out.nativeFallback, /image\/jpeg/);
+    assert.ok(out.chroma);
+    const written = fs.readFileSync(path.join(tmp, "s.png"));
+    assert.equal(written.subarray(1, 4).toString("ascii"), "PNG");
   } finally {
     await closeMock(mock);
     rmTmp(tmp);

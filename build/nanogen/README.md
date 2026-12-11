@@ -31,10 +31,10 @@ and multi-turn continuation patterns.
 |------|------|---------|-------|
 | `--prompt <str>` | string | — | Required for generation. Optional for edit mode when `--image` and `--region` are supplied. |
 | `--output <path>` | string | — | Required. Ext in `{.png,.jpg,.jpeg,.webp}`. Parent dirs auto-created. |
-| `--model <id>` | string | `gemini-nano-banana-2.1` | One of `gemini-nano-banana-2.1`, `gemini-3-pro-image`, `gemini-3.1-flash-lite-image`, `gemini-3.1-flash-image` (aliases `flash` / `pro` / `lite`). |
+| `--model <id>` | string | `gemini-nano-banana-3` | One of `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3-pro-image`, `gemini-3.1-flash-lite-image`, `gemini-3.1-flash-image` (aliases `nb3` / `flash` / `pro` / `lite`). |
 | `--aspect <r>` | string | `1:1` | 14 valid ratios: `1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9, 1:4, 4:1, 1:8, 8:1`. |
-| `--size <l>` | string | `1K` | One of `512, 1K, 2K, 4K`. **Uppercase K required.** `512` is `gemini-3.1-flash-image` only. |
-| `--thinking <lvl>` | string | *(omitted → API default)* | One of `low, medium, high, minimal`; each model takes a subset (2.1: minimal/medium/high; Lite and 3.1 Flash: minimal/high; Pro: low/medium/high). |
+| `--size <l>` | string | `1K` | One of `512, 1K, 2K, 4K, 8K`. **Uppercase K required.** `512` is `gemini-3.1-flash-image` only; `8K` is `gemini-nano-banana-3` only. |
+| `--thinking <lvl>` | string | *(omitted → API default)* | One of `low, medium, high, minimal`; each model takes a subset (3 and 2.1: minimal/medium/high; Lite and 3.1 Flash: minimal/high; Pro: low/medium/high). |
 | `--seed <int>` | int | — | Integer seed. |
 | `--temperature <f>` | float | — | Finite float. |
 | `--style <slug>` | string (repeatable) | — | Preset from `styles.json` (72 presets × 10 categories). |
@@ -138,7 +138,7 @@ mode: `GEMINI_API_KEY=""` blocks `.env` from supplying a real value).
 |-----|---------|
 | `NANOGEN_API_BASE` | Override the Gemini API base URL. Tests point at an in-process mock (`http://127.0.0.1:<port>`). |
 | `NANOGEN_RETRY_BASE_MS` | Base exponential-backoff delay in ms. Default 1000. Tests set 5 so the full retry ladder completes in ~35 ms. |
-| `NANOGEN_FETCH_TIMEOUT_MS` | Per-attempt fetch timeout in ms. Default 120000. |
+| `NANOGEN_FETCH_TIMEOUT_MS` | Per-attempt fetch timeout in ms. Default 300000 (5 minutes; Google says 4K and 8K at high thinking can take several minutes). |
 | `NANOGEN_MAX_RETRIES` | Retry count. Default 3 (→ 4 total attempts); `0` makes a single attempt. |
 | `NANOGEN_DOTENV_PATH` | Pin `.env` resolution to a specific file; bypass the cwd/`__dirname` walker. Used by tests so hermetic tempdir-based tests don't reach the repo's real `.env` via the `__dirname` walk. Unset in production. Set to a nonexistent path to force the "no `.env` anywhere" path. |
 | `NANOGEN_STYLES_PATH` | Alternate path to a `styles.json` catalog. Default: `build/nanogen/styles.json`. |

@@ -149,13 +149,20 @@ Rules for `<ext>` — important for Gemini's real output behavior:
 
 ### Model / aspect / size defaults
 
-Default model is **Nano Banana 2.1** (`gemini-nano-banana-2.1`, alias
-`flash`), Google's replacement for Nano Banana 2 (`gemini-3.1-flash-image`,
-deprecated 2026-10-06 but still served; pass it by full name). 2.1 takes
-1K/2K/4K (no 512) and thinking `minimal`, `medium` (its default) or
-`high`; `--thinking minimal` roughly halves its time. Pro (`--model pro`)
+Default model is **Nano Banana 3** (`gemini-nano-banana-3`, alias `nb3`),
+which Google recommends for new projects (GA 2026-12-08). It costs the same
+as 2.1, takes 1K/2K/4K/**8K** (no 512), thinking `minimal`, `medium` (its
+default) or `high`, up to 14 reference images, and is the only model that
+makes **transparent backgrounds natively** (see below). It is **paid tier
+only** (as are 2.1 and Lite): a free-tier key gets a quota error, so check
+Google's rate-limit page for what the key's tier allows. `--model flash` is Nano Banana 2.1
+(`gemini-nano-banana-2.1`), still served with no shutdown date: same sizes
+minus 8K, same thinking levels. Nano Banana 2 (`gemini-3.1-flash-image`) is
+deprecated (2026-10-06) but still served; pass it by full name (it's the
+only one with 512). `--thinking minimal` roughly halves the time on 3 and
+2.1. Pro (`--model pro`)
 produces a small visible quality gain on fluffy / vector /
-fringe-sensitive subjects; for most use cases 2.1 is fine. `--model lite`
+fringe-sensitive subjects; for most use cases the default is fine. `--model lite`
 (`gemini-3.1-flash-lite-image`) is the fastest and cheapest, but weaker
 with several reference images and multi-turn edits, and its
 "solid background" can drift off the requested key color. Users who want Pro everywhere
@@ -164,20 +171,20 @@ have?", run `node ${CLAUDE_SKILL_DIR}/generate.cjs --list-models` and report the
 
 | Asset type | Default model | Default aspect | Default size | Style category hints |
 |---|---|---|---|---|
-| Characters / sprites | `flash` | 2:3 or 3:4 | 1K | `pixel-art`, `animation-cartoon`, `fine-art-historical` |
-| Tilesets / terrain | `flash` | 1:1 | 1K | `pixel-art`, `painterly` |
-| Items / icons | `flash` | 1:1 | 1K | `flat-vector`, `pixel-art` |
-| UI elements | `flash` | varies | 1K | `flat-vector` |
+| Characters / sprites | `nb3` | 2:3 or 3:4 | 1K | `pixel-art`, `animation-cartoon`, `fine-art-historical` |
+| Tilesets / terrain | `nb3` | 1:1 | 1K | `pixel-art`, `painterly` |
+| Items / icons | `nb3` | 1:1 | 1K | `flat-vector`, `pixel-art` |
+| UI elements | `nb3` | varies | 1K | `flat-vector` |
 | Backgrounds / scenes | `pro` | 16:9 or 21:9 | 2K | `painterly`, `photographic` |
 | Portraits | `pro` | 2:3 or 3:4 | 2K | `painterly`, `photographic` |
 | Concept art | `pro` | 16:9 | 2K | `painterly`, `drawing-ink` |
-| Diagrams / schematics | `flash` | 16:9 | 1K | `design-technical` |
+| Diagrams / schematics | `nb3` | 16:9 | 1K | `design-technical` |
 | Text-heavy images (logos, posters) | `pro` | varies | **2K minimum** | `design-technical` |
-| Effects | `flash` | 1:1 | 1K | `speculative-niche`, `flat-vector` |
+| Effects | `nb3` | 1:1 | 1K | `speculative-niche`, `flat-vector` |
 
-Pass aliases verbatim to `--model`: `--model pro` / `--model flash`.
+Pass aliases verbatim to `--model`: `--model nb3` / `--model pro` / `--model flash` / `--model lite`.
 The CLI resolves the alias to the full model name.
-For one-off pinning, full names (`gemini-nano-banana-2.1` etc.)
+For one-off pinning, full names (`gemini-nano-banana-3` etc.)
 also work. Run `node ${CLAUDE_SKILL_DIR}/generate.cjs --list-models` to see all models the key approves
 and which alias each maps to.
 
@@ -196,7 +203,7 @@ Map user intent → CLI action:
 | "make it bluer" / "adjust X" | `--history-continue <id>` + short delta prompt. |
 | "apply this style to my photo" | Edit mode: `--image <photo> --style <slug>`. |
 | "remove the background" / "change the sky" | Edit mode: `--image <src> --region "<description>"`. |
-| "I need it with a transparent background" / "sprite with alpha" | Add `--transparent` (text-to-image) and `--output …png`. Cannot combine with `--region`. |
+| "I need it with a transparent background" / "sprite with alpha" | Add `--transparent` and `--output …png`. |
 | "show me 3 variants" | Run the CLI 3× with different `--seed`. |
 
 ### Transparent backgrounds
@@ -213,10 +220,28 @@ When any of these appear in the user's request, invoke nanogen with
 `--transparent` and pick a `.png` output path. Don't make the user
 type the flag.
 
-The pipeline: Gemini has no native alpha, so nanogen instructs the
-model to paint a flat key-colored background and locally chroma-keys
-it out — JPEG-or-PNG response decoded, keyed, alpha-bled, and
-re-encoded as PNG. Output filename must end in `.png`.
+Output filename must end in `.png`. There are two ways it's made
+(`transparentMode` in the JSON says which):
+
+- **`native`** (the default on Nano Banana 3): the model itself returns
+  an RGBA PNG (`imageConfig.background: "TRANSPARENT"`). Edges, glows,
+  smoke and fur get real soft alpha, with no key-color fringe, in one
+  API call; it works with `--image` edits (an RGBA input keeps its
+  alpha), `--region`, `--history-continue` and 8K. Don't describe a
+  background in the prompt ("white background", "checkerboard"):
+  Google says that causes fringes. The JSON's `native` block gives
+  `transparentPercent` and `softEdgePercent`. If the model ever returns
+  an opaque image, nanogen retries once with chroma-key (stderr says
+  so, and `nativeFallback` gives the reason); with `--no-auto-retry`
+  or `--history-continue` it fails with `E_NATIVE_ALPHA_MISSING`
+  instead.
+- **`chroma-key`** (every other model, or `--transparent-mode
+  chroma-key`, or whenever `--chroma-key`/`--chroma-tolerance` is
+  given): nanogen asks the model to paint a flat key-colored background
+  and keys it out locally (decoded, keyed, alpha-bled, re-encoded as
+  PNG). The alpha is hard-edged, glows pick up a key-colored fringe,
+  and it can't be combined with `--region` or 8K. The rest of this
+  section is about this mode.
 
 ```bash
 node ${CLAUDE_SKILL_DIR}/generate.cjs --prompt "pixel-art sprite of a goblin warrior" \
@@ -274,7 +299,8 @@ The success JSON includes a `chroma` block with quality signals:
   call when you don't care about cleanest output.
 - `E_CHROMA_NO_MATCH` → model painted no key. Retry; persistent →
   raise `--chroma-tolerance` or change `--chroma-key`.
-- Not compatible with `--region` (`E_TRANSPARENT_REGION_CONFLICT`).
+- Not compatible with `--region` (`E_TRANSPARENT_REGION_CONFLICT`);
+  native mode is.
 
 History ids come from `.nanogen-history.jsonl` in the caller's cwd
 (one JSONL row per successful or refused invocation).
@@ -309,12 +335,12 @@ One-line recovery hints. Longer root-cause paragraphs live in
 | `E_MISSING_PROMPT_OR_IMAGE` | Add `--prompt "..."` or `--image <path>`. |
 | `E_EDIT_NEEDS_INSTRUCTION` | With `--image`, add `--prompt` or `--region`. |
 | `E_BAD_OUTPUT_EXT` | Use `.png`, `.jpg`, `.jpeg`, or `.webp`. |
-| `E_UNKNOWN_MODEL` | Pick `gemini-nano-banana-2.1`, `gemini-3-pro-image`, `gemini-3.1-flash-lite-image` or `gemini-3.1-flash-image` (aliases `flash` / `pro` / `lite`). |
+| `E_UNKNOWN_MODEL` | Pick `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3-pro-image`, `gemini-3.1-flash-lite-image` or `gemini-3.1-flash-image` (aliases `nb3` / `flash` / `pro` / `lite`). |
 | `E_BAD_ASPECT` | Use one of the 14 valid ratios (`1:1`, `16:9`, `4:3`, `3:4`, `2:3`, `3:2`, `4:5`, `5:4`, `9:16`, `21:9`, `1:4`, `4:1`, `1:8`, `8:1`). |
-| `E_BAD_SIZE` | Use `512`, `1K`, `2K`, or `4K` (uppercase `K`). |
-| `E_SIZE_MODEL_MISMATCH` | `512` is `gemini-3.1-flash-image` only; drop `--size 512` or switch model. |
+| `E_BAD_SIZE` | Use `512`, `1K`, `2K`, `4K` or `8K` (uppercase `K`). |
+| `E_SIZE_MODEL_MISMATCH` | `512` is `gemini-3.1-flash-image` only and `8K` is `gemini-nano-banana-3` only; change `--size` or the model. |
 | `E_BAD_THINKING` | Use `low`, `medium`, `high`, or `minimal`. |
-| `E_THINKING_MODEL_MISMATCH` | The error lists the levels that model takes (2.1: minimal/medium/high; Lite and 3.1 Flash: minimal/high; Pro: low/medium/high). |
+| `E_THINKING_MODEL_MISMATCH` | The error lists the levels that model takes (3 and 2.1: minimal/medium/high; Lite and 3.1 Flash: minimal/high; Pro: low/medium/high). |
 | `E_BAD_SEED` | `--seed` must be an integer. |
 | `E_BAD_TEMP` | `--temperature` must be a finite number. |
 | `E_BAD_SAFETY_CAT` | See the valid `HARM_CATEGORY_*` list in `${CLAUDE_SKILL_DIR}/reference.md`. |
@@ -330,8 +356,9 @@ One-line recovery hints. Longer root-cause paragraphs live in
 | `E_REGION_WITHOUT_IMAGE` | `--region` requires `--image`. |
 | `E_TRANSPARENT_REQUIRES_PNG` | `--transparent` requires `--output` ending in `.png`. |
 | `E_TRANSPARENT_FLAGS_WITHOUT_TRANSPARENT` | `--chroma-key`/`--chroma-tolerance`/`--transparent-mode` need `--transparent`. |
-| `E_TRANSPARENT_REGION_CONFLICT` | Cannot combine `--transparent` with `--region`. |
-| `E_BAD_TRANSPARENT_MODE` | Only `chroma-key` is supported today. |
+| `E_TRANSPARENT_REGION_CONFLICT` | Chroma-key mode can't take `--region`; use Nano Banana 3 (native) or drop `--region`. |
+| `E_BAD_TRANSPARENT_MODE` | Use `native` or `chroma-key`; `native` needs Nano Banana 3 and no `--chroma-*` flags; chroma-key can't do 8K. |
+| `E_NATIVE_ALPHA_MISSING` | Nano Banana 3 returned no transparency and no fallback ran. Re-run, or use `--transparent-mode chroma-key`. |
 | `E_BAD_CHROMA_KEY` | Use hex format like `#ff00ff`. |
 | `E_BAD_CHROMA_TOLERANCE` | Integer 0–442. |
 | `E_CHROMA_NO_MATCH` | Model painted no key color. Raise `--chroma-tolerance` or change `--chroma-key`. |
@@ -405,6 +432,10 @@ mismatch — if it does, re-run with the original model.
 
 | Model | Size | $/image |
 |---|---|---|
+| `gemini-nano-banana-3` (default), `gemini-nano-banana-2.1` | 1K | $0.0336 |
+| `gemini-nano-banana-3`, `gemini-nano-banana-2.1` | 2K | $0.0504 |
+| `gemini-nano-banana-3`, `gemini-nano-banana-2.1` | 4K | $0.113 |
+| `gemini-nano-banana-3` | 8K | $0.3402 |
 | `gemini-3-pro-image` | 1K / 2K | $0.134 |
 | `gemini-3-pro-image` | 4K | $0.24 |
 | `gemini-3.1-flash-image` | 512 | $0.022 |
@@ -412,13 +443,16 @@ mismatch — if it does, re-run with the original model.
 | `gemini-3.1-flash-image` | 2K | $0.050 |
 | `gemini-3.1-flash-image` | 4K | $0.076 |
 
-`gemini-nano-banana-2.1` and `gemini-3.1-flash-lite-image` prices aren't
-listed here yet; check Google's pricing page. In testing, 2.1 returned
-about as many image tokens as 3.1 Flash at 1K, plus ~1,100 thinking tokens
-at its default `medium` thinking (none at `minimal`).
+Nano Banana 3 and 2.1 prices are Google's (pricing page, 2026-12-11);
+thinking tokens are billed on top at the text rate ($7.50 per million,
+a few hundred to ~1,100 tokens at `medium`, none at `minimal`, so well
+under a cent). `gemini-3.1-flash-lite-image` is $0.0336 at 1K. A native
+transparent sprite is one call; chroma-key often takes two (the
+edge-spill retry).
 
-Rule of thumb: 10 images at pro-4K is ≈ $2.40. Favor `flash` at 1K for
-iteration; escalate to pro for finals or text-heavy output.
+Rule of thumb: 10 images at pro-4K is ≈ $2.40, and one 8K image is
+about $0.34. Iterate at 1K; escalate size or model for finals or
+text-heavy output.
 
 ## 9. SynthID
 

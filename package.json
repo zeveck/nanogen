@@ -1,6 +1,6 @@
 {
   "name": "nanogen",
-  "version": "2026.11.6",
+  "version": "2026.12.11",
   "private": true,
   "type": "commonjs",
   "engines": { "node": ">=20.12" },

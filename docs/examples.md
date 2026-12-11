@@ -23,7 +23,7 @@ for the full pricing table.
 5. [Thinking levels (quality knob)](#5-thinking-levels-quality-knob)
 6. [Negative prompts — things to avoid](#6-negative-prompts--things-to-avoid)
 7. [Safety thresholds](#7-safety-thresholds)
-8. [Picking a model (Flash vs Pro)](#8-picking-a-model-flash-vs-pro)
+8. [Picking a model](#8-picking-a-model)
 9. [Text rendered inside images](#9-text-rendered-inside-images)
 10. [Edit mode — `--region` for natural-language inpainting](#10-edit-mode----region-for-natural-language-inpainting)
 11. [Edit mode — object replacement](#11-edit-mode--object-replacement)
@@ -36,7 +36,7 @@ for the full pricing table.
 18. [Custom history IDs — `--history-id`](#18-custom-history-ids----history-id)
 19. [Preview requests without spending — `--dry-run`](#19-preview-requests-without-spending----dry-run)
 20. [Getting help — `--help`](#20-getting-help----help)
-21. [Transparent sprites (chromakey workflow)](#21-transparent-sprites-chromakey-workflow)
+21. [Transparent sprites](#21-transparent-sprites)
 22. [Via Claude Code — `/nanogen`](#22-via-claude-code--nanogen)
 
 ---
@@ -52,7 +52,7 @@ nanogen --prompt "a single red apple on a white marble table" \
 
 | | |
 |---|---|
-| Default model | `gemini-nano-banana-2.1` |
+| Default model | `gemini-nano-banana-3` |
 | Default aspect | `1:1` |
 | Default size | `1K` |
 | Cost | $0.034 |
@@ -101,7 +101,8 @@ Unknown slug → `E_UNKNOWN_STYLE`.
 ## 3. Aspect ratios and sizes
 
 14 supported ratios: `1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9,
-21:9, 1:4, 4:1, 1:8, 8:1`. 4 sizes: `512, 1K, 2K, 4K`. **Size strings
+21:9, 1:4, 4:1, 1:8, 8:1`. 5 sizes: `512, 1K, 2K, 4K, 8K` (512 is
+`gemini-3.1-flash-image` only, 8K is Nano Banana 3 only). **Size strings
 are case-sensitive — `"1K"` works, `"1k"` is rejected with
 `E_BAD_SIZE`.**
 
@@ -128,12 +129,20 @@ nanogen --prompt "a stylised coffee mug icon" \
         --model gemini-3.1-flash-image --size 512 --output icon.png
 ```
 
-| Size | 3.1 Flash $/image | Pro $/image | Notes |
-|---|---|---|---|
-| `512` | $0.022 | (not supported) | Cheapest; 3.1 Flash only |
-| `1K` | $0.034 | $0.134 | Default |
-| `2K` | $0.050 | $0.134 | Text-in-image works here |
-| `4K` | $0.076 | $0.24 | Biggest; use for wall art / prints |
+Largest size (Nano Banana 3 only; slow, and a 1:1 8K PNG is ~70 MB):
+
+```bash
+nanogen --prompt "a treasure chest overflowing with gold, game item icon" \
+        --size 8K --thinking minimal --output chest.png
+```
+
+| Size | Nano Banana 3 (default) $/image | 3.1 Flash $/image | Pro $/image | Notes |
+|---|---|---|---|---|
+| `512` | (not supported) | $0.022 | (not supported) | Cheapest; 3.1 Flash only |
+| `1K` | $0.0336 | $0.034 | $0.134 | Default |
+| `2K` | $0.0504 | $0.050 | $0.134 | Text-in-image works here |
+| `4K` | $0.113 | $0.076 | $0.24 | Wall art / prints |
+| `8K` | $0.3402 | (not supported) | (not supported) | Biggest; Nano Banana 3 only |
 
 ---
 
@@ -175,8 +184,8 @@ done; wait
 
 `--thinking low|medium|high|minimal`. Higher = slower + more expensive
 (Gemini bills thinking tokens separately) but better at tricky layouts
-and legible text-in-image. Each model takes a subset: Nano Banana 2.1
-(default) `minimal`/`medium`/`high`; Lite and 3.1 Flash `minimal`/`high`;
+and legible text-in-image. Each model takes a subset: Nano Banana 3
+(default) and 2.1 `minimal`/`medium`/`high`; Lite and 3.1 Flash `minimal`/`high`;
 Pro `low`/`medium`/`high`.
 
 ```bash
@@ -197,6 +206,7 @@ nanogen --prompt "a red dot on a white background" \
 Cross-model rules the validator enforces:
 - `--thinking` must be a level the model takes (see above)
 - `--size 512` requires `gemini-3.1-flash-image`
+- `--size 8K` requires `gemini-nano-banana-3`
 
 ---
 
@@ -252,12 +262,15 @@ Duplicate category → last wins; stderr warning fires once.
 
 ---
 
-## 8. Picking a model (Flash vs Pro)
+## 8. Picking a model
 
-| Model ID | Tier | Use when |
+| Model ID | Alias | Use when |
 |---|---|---|
-| `gemini-3.1-flash-image` | Flash (default) | General gen + edit, iterative work, most prompts |
-| `gemini-3-pro-image` | Pro | Text-in-image, 4K output, complex multi-object scenes, reliability matters |
+| `gemini-nano-banana-3` | `nb3` (default) | General gen + edit, transparent sprites (native alpha), 8K, most prompts. Paid tier only |
+| `gemini-nano-banana-2.1` | `flash` | The previous default; same price, no 8K or native alpha |
+| `gemini-3.1-flash-lite-image` | `lite` | Fastest drafts |
+| `gemini-3-pro-image` | `pro` | Text-in-image, complex multi-object scenes, reliability matters |
+| `gemini-3.1-flash-image` | — | Deprecated, still served; the only one with `--size 512` |
 
 ```bash
 # Pro at 4K for a wall print
@@ -402,7 +415,7 @@ nanogen --image character.png --image weapon.png --image armour.png \
         --output composed.png
 ```
 
-Model limits: Flash 3.1 allows up to 10 objects + 4 characters across
+Model limits: Nano Banana 3 and Flash 3.1 allow up to 10 objects + 4 characters across
 refs; Pro allows 6+5. >14 total triggers `E_TOO_MANY_IMAGES` in the
 CLI; per-model caps are enforced by the API and may surface as
 `E_BAD_REQUEST_IMAGE`.
@@ -565,85 +578,50 @@ nanogen --help
 
 ---
 
-## 21. Transparent sprites (chromakey workflow)
+## 21. Transparent sprites
 
-**Nano Banana does not produce alpha output.** Google's docs:
-*"The model does not support generating a transparent background."*
-Every generation returns a solid-background RGB image.
-
-For transparent sprites — sprite sheets, game assets, iconography —
-the community-standard pattern is **generate on a chromakey
-background, strip programmatically**:
-
-### Step 1: generate on a chromakey green background
+`--transparent` saves a PNG with a transparent background. On Nano
+Banana 3 (the default) the model makes the transparency itself, with
+soft edges:
 
 ```bash
-nanogen \
-  --prompt "a 16-bit pixel art warrior with a huge sword, full body heroic pose, on a pure chromakey green (#00FF00) background, no shadows, no ground plane, no scenery" \
-  --style pixel-16bit \
-  --aspect 2:3 --size 2K \
-  --output assets/sprites/warrior.jpg
+nanogen --prompt "a 2D game sprite of a knight in blue armor holding a glowing sword, idle pose, full body, side view" \
+        --transparent --output assets/sprites/knight.png
 ```
 
-Notes:
-- **Bump to `--size 2K`** for sprites — ImageMagick has more pixels
-  to work with before the key removal, so edge quality survives
-  JPEG compression better.
-- **Green (`#00FF00`) is preferred** because few subjects contain
-  pure green. Magenta (`#FF00FF`) is the standard alternative.
-  Avoid white if your subject has any white details (armor,
-  teeth, paper, text) — they'll get erased with the background.
-- Output file is `.jpg` because Gemini returns JPEG bytes regardless
-  of extension; naming it `.jpg` avoids the extension-mismatch
-  warning. ImageMagick re-encodes to PNG in step 2.
+```json
+{"success":true,"output":"assets/sprites/knight.png","model":"gemini-nano-banana-3","transparentMode":"native","native":{"width":1024,"height":1024,"checked":true,"transparentPercent":73.8,"softEdgePercent":3.9}}
+```
 
-### Step 2: strip the key color to alpha
+- Don't describe a background in the prompt ("on white", "checkerboard"):
+  Google says it can fringe the edges.
+- It works for edits too. Pass a transparent sprite as `--image` and it
+  keeps its alpha; this makes a matching second pose:
 
-Any off-the-shelf tool works. ImageMagick is the most common:
+  ```bash
+  nanogen --image assets/sprites/knight.png \
+          --prompt "The same knight, same armor and sword, now mid-jump, side view, game sprite" \
+          --transparent --output assets/sprites/knight-jump.png
+  ```
+
+- If the model ever returns an opaque picture, nanogen retries once with
+  chroma keying (below) and says so on stderr.
+
+On other models (`--model flash`, `lite`, `pro`, `gemini-3.1-flash-image`),
+or with `--transparent-mode chroma-key`, nanogen asks for a flat magenta
+background and keys it out itself:
 
 ```bash
-# Strip chromakey green to transparent alpha
-convert assets/sprites/warrior.jpg -fuzz 10% -transparent '#00FF00' \
-  assets/sprites/warrior.png
-
-# Alternative: strip a white background (only if subject has no white)
-convert assets/sprites/warrior.jpg -fuzz 5% -transparent white \
-  assets/sprites/warrior.png
+nanogen --model flash --prompt "pixel-art goblin warrior, full body" \
+        --style pixel-16bit --transparent --output goblin.png
 ```
 
-The `-fuzz N%` tolerance handles JPEG compression's slight colour
-drift at edges. Tune 5–15% depending on how clean the key was:
-
-- Too little (`-fuzz 1%`) → green halo around the subject.
-- Too much (`-fuzz 30%`) → subject colour detail gets eaten.
-- 10% is a good default for chromakey green.
-
-### Step 3: verify
-
-Open `warrior.png` in an editor with a checkerboard background
-visible. The subject should have clean edges; the background
-should be fully transparent. If you see green fringing, raise
-`-fuzz`; if subject detail disappears, lower it.
-
-### When dual-generation alpha recovery helps
-
-An alternative technique for tricky subjects (e.g. ones that DO
-contain green): generate the same prompt twice, once on white
-and once on black, diff the two images to recover a mask. More
-effort, relies on cross-generation consistency — use only if
-chromakey fails.
-
-### What nanogen deliberately does NOT do
-
-- **No built-in transparency flag.** `--transparent-via <color>`
-  was considered and rejected to preserve the zero-dep promise
-  (would require `sharp` or a vendored PNG encoder).
-- **No auto-strip of the chromakey background.** ImageMagick is
-  ubiquitous, pre-installed on most dev containers, and produces
-  better results with user-tunable `-fuzz` than hardcoded
-  heuristics could.
-- **No alpha-channel output.** Gemini's API has no parameter for
-  it. If the model's upstream contract changes, we'll add it.
+Chroma-keyed alpha is hard-edged: glows and fur pick up a magenta fringe,
+and `--region` can't be combined with it. Pick another key color with
+`--chroma-key '#00ff00'` when the subject is pink or red. The JSON's
+`chroma` block says how clean it came out (`qualityClass`), and an
+`edge-spill` result is retried once automatically. Details in
+[`reference.md`](../build/nanogen/reference.md#transparency-workflow---transparent).
 
 ---
 

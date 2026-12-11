@@ -204,12 +204,11 @@ claim.
 ## Asset-type prompt templates
 
 Templates for common game-dev and illustration assets. Fill in the
-bracketed fields. These templates assume Nano Banana output — they
-do **not** use "transparent background" wording anywhere, because
-the Gemini image API has no alpha channel. If the user needs a
-transparent asset, generate on a solid flat background (matching
-the target canvas) and key it out in post, or use a dedicated
-background-removal tool after the fact.
+bracketed fields. They do **not** use "transparent background"
+wording anywhere: for a transparent asset, add `--transparent` and
+leave the background out of the prompt (on Nano Banana 3 the model
+makes the alpha itself, and background words can fringe the edges;
+on other models nanogen adds its own chroma-key sentence).
 
 ### Characters / sprites
 
@@ -265,15 +264,39 @@ setup], [background treatment].
 
 ### Transparency workflow (`--transparent`)
 
-**Nano Banana does not produce alpha output natively.** Google's
-docs (https://ai.google.dev/gemini-api/docs/image-generation)
-explicitly state: *"The model does not support generating a
-transparent background."* Every generation returns a solid-
-background RGB image — and Gemini frequently returns JPEG even
-when PNG is requested.
+`--transparent` picks one of two modes (`--transparent-mode`):
 
-nanogen synthesizes transparency end-to-end via the
-`--transparent` flag. The pipeline is:
+- **`native`** — the default on Nano Banana 3
+  (`gemini-nano-banana-3`), the only model that makes a transparent
+  background itself (GA 2026-12-08). nanogen adds
+  `generationConfig.imageConfig.background: "TRANSPARENT"` to the
+  `v1beta` `generateContent` request (Google's docs show the same
+  option as `response_format.background` in the Interactions API;
+  the values are `AUTO`, `TRANSPARENT` and `OPAQUE`) and nothing to
+  the prompt. The model returns an RGBA PNG with real soft alpha, which
+  nanogen writes unchanged after checking that some pixels are
+  see-through (the JSON's `native` block: `transparentPercent`,
+  `softEdgePercent`; images over 25M pixels, i.e. 8K, are not
+  decoded, so `checked: false`). It works with `--image` edits (an
+  RGBA input keeps its alpha), `--region`, `--history-continue` and
+  every size. Google's tips: don't describe a background
+  ("checkerboard", "white background") in the prompt, which can
+  fringe the edges, and treat pixels with alpha below 16 as empty
+  (glows fade out through them). If the result has no transparency,
+  nanogen retries once in chroma-key mode (`nativeFallback` in the
+  JSON gives the reason); with `--no-auto-retry` or
+  `--history-continue` it fails with `E_NATIVE_ALPHA_MISSING`.
+  Tested 2026-12-11 on game sprites: the native knight's glowing
+  sword kept a clean soft glow on any background, where the
+  chroma-key version had a magenta fringe around the glow and a
+  purple rim on the armor, and needed its edge-spill retry (two
+  calls).
+- **`chroma-key`** — every other model (they have no native alpha),
+  or on Nano Banana 3 with `--transparent-mode chroma-key` or when
+  `--chroma-key`/`--chroma-tolerance` is given. Those models return
+  a solid-background image (often JPEG even when PNG is asked for),
+  so nanogen synthesizes the transparency. The rest of this section
+  describes this mode. The pipeline is:
 
 1. **Prompt augmentation.** A sentence describing the chroma key
    is appended to the composed prompt — coercing the model into
@@ -314,8 +337,8 @@ Flags:
 
 | Flag                    | Default     | Notes                                              |
 |-------------------------|-------------|----------------------------------------------------|
-| `--transparent`         | off         | Enables the synthesis pipeline. Requires `.png`.   |
-| `--transparent-mode`    | `chroma-key`| Reserved for future modes. Only `chroma-key` valid.|
+| `--transparent`         | off         | Transparent PNG output. Requires `.png`.           |
+| `--transparent-mode`    | `native` on Nano Banana 3, else `chroma-key` | `native` or `chroma-key`. |
 | `--chroma-key <#hex>`   | `#ff00ff`   | Magenta — rare in natural imagery, fewer false transparents than green.|
 | `--chroma-tolerance <n>`| `60`        | Integer 0–442. Higher = more aggressive removal.   |
 
@@ -337,13 +360,14 @@ Output JSON includes a `chroma` block:
 }
 ```
 
-#### Known limits
+#### Known limits (chroma-key mode)
 
 - **Alpha is binary.** Soft edges (smoke, hair fringe, motion
   blur) won't get partial alpha — they'll either be opaque or
-  cut. For soft compositing you still need a hand-painted mask.
+  cut. For soft edges use native mode (Nano Banana 3).
 - **`--transparent` + `--region` is rejected** (`E_TRANSPARENT_REGION_CONFLICT`).
   The whole-canvas chroma prompt conflicts with regional edits.
+  Native mode has no such conflict.
 - **`E_CHROMA_NO_MATCH`** if the model ignored the prompt suffix
   and painted no key-colored pixels. Retry with a higher
   `--chroma-tolerance`, or a more contrast-y `--chroma-key` for
@@ -392,6 +416,12 @@ transition; verified 2026-06-19) (USD):
 
 | Model | Size | $/image |
 |---|---|---|
+| `gemini-nano-banana-3` | 1K | $0.0336 |
+| `gemini-nano-banana-3` | 2K | $0.0504 |
+| `gemini-nano-banana-3` | 4K | $0.113 |
+| `gemini-nano-banana-3` | 8K | $0.3402 |
+| `gemini-nano-banana-2.1` | 1K / 2K / 4K | $0.0336 / $0.0504 / $0.113 |
+| `gemini-3.1-flash-lite-image` | 1K | $0.0336 |
 | `gemini-3-pro-image` | 1K | $0.134 |
 | `gemini-3-pro-image` | 2K | $0.134 |
 | `gemini-3-pro-image` | 4K | $0.24 |
@@ -400,11 +430,16 @@ transition; verified 2026-06-19) (USD):
 | `gemini-3.1-flash-image` | 2K | $0.050 |
 | `gemini-3.1-flash-image` | 4K | $0.076 |
 
+Nano Banana 3, 2.1 and Lite prices are from Google's pricing page
+(checked 2026-12-11); thinking tokens are billed on top at the text
+output rate ($7.50 per million for 3 and 2.1).
+
 Batch API (not used by this CLI): 50% off output tokens, 24h
 turnaround.
 
-Free-tier quota exists on `gemini-3.1-flash-image` in AI
-Studio; specifics change per account. Check
+Nano Banana 3, 2.1 and Lite have no free tier: a free-tier key
+needs `--model gemini-3.1-flash-image` (or another model your
+account's limits allow). Free-tier quota specifics change per account. Check
 https://aistudio.google.com/rate-limit for your account's limits.
 
 ## Error code reference
@@ -429,23 +464,25 @@ SKILL.md's table.
 - **E_BAD_OUTPUT_EXT** — `--output` must end in `.png`, `.jpg`,
   `.jpeg`, or `.webp`. The CLI uses the extension to pick the
   `responseMimeType`.
-- **E_UNKNOWN_MODEL** — `--model` is not one of the two
-  supported ids (or the `pro` / `flash` aliases). Model names
+- **E_UNKNOWN_MODEL** — `--model` is not one of the supported
+  ids (or the `nb3` / `flash` / `pro` / `lite` aliases). Model names
   change across GA rollouts; check `--help` output.
 - **E_BAD_ASPECT** — Aspect ratio not one of the 14 valid
   strings. Gemini will reject anything else server-side, so the
   CLI guards client-side.
-- **E_BAD_SIZE** — `--size` must be `512`, `1K`, `2K`, or `4K`
+- **E_BAD_SIZE** — `--size` must be `512`, `1K`, `2K`, `4K` or `8K`
   with the literal capital `K`. `"1k"` (lowercase) is rejected
   so config drift doesn't silently fall through to the API.
 - **E_SIZE_MODEL_MISMATCH** — `512` is `gemini-3.1-flash-image`
-  only. Nano Banana 2.1, Lite and Pro have no 512 option.
+  only (Nano Banana 3, 2.1, Lite and Pro have no 512 option), and
+  `8K` is `gemini-nano-banana-3` only.
 - **E_BAD_THINKING** — `--thinking` must be `low`, `medium`,
   `high`, or `minimal`.
 - **E_THINKING_MODEL_MISMATCH** — each model takes a subset:
-  Nano Banana 2.1 `minimal`/`medium`/`high`; Lite and 3.1 Flash
-  `minimal`/`high`; Pro `low`/`medium`/`high`. Checked against the
-  live API on 2026-11-06.
+  Nano Banana 3 and 2.1 `minimal`/`medium`/`high` (`medium` is
+  their default); Lite and 3.1 Flash `minimal`/`high`; Pro
+  `low`/`medium`/`high`. Checked against the live API on 2026-11-06
+  and, for Nano Banana 3, 2026-12-11.
 - **E_BAD_SEED** — `--seed` must parse as an integer. Floats,
   NaN, and empty strings are rejected.
 - **E_BAD_TEMP** — `--temperature` must parse as a finite float.
@@ -469,8 +506,9 @@ SKILL.md's table.
   match its extension (e.g. a `.png` that's actually a JPEG).
   Rename or re-export the file.
 - **E_TOO_MANY_IMAGES** — Max 14 `--image` refs per invocation.
-  Pro and flash-3.1 accept multi-image composition; 14 is a
-  documented ceiling.
+  Every model accepts multi-image composition; 14 is Google's
+  documented ceiling (for Nano Banana 3: up to 10 object images and
+  4 character images).
 - **E_UNKNOWN_FLAG** — The CLI hit a `--flag` it doesn't
   recognize. Run `--help` to see the full surface.
 - **E_UNKNOWN_STYLE** — The slug passed to `--style` is not in
@@ -485,12 +523,20 @@ SKILL.md's table.
   `--chroma-tolerance`, and `--transparent-mode` are no-ops unless
   `--transparent` is set; rather than silently ignore them, the
   CLI fails fast.
-- **E_TRANSPARENT_REGION_CONFLICT** — `--transparent` and
-  `--region` cannot be combined. The whole-canvas chroma prompt
-  conflicts with regional edit instructions; pick one.
-- **E_BAD_TRANSPARENT_MODE** — Only `chroma-key` is supported
-  today. The flag exists for future modes (native alpha if Google
-  ever ships it).
+- **E_TRANSPARENT_REGION_CONFLICT** — in chroma-key mode,
+  `--transparent` and `--region` cannot be combined. The
+  whole-canvas chroma prompt conflicts with regional edit
+  instructions. Native mode (Nano Banana 3) allows it.
+- **E_BAD_TRANSPARENT_MODE** — `--transparent-mode` must be
+  `native` or `chroma-key`. `native` needs a model with native
+  transparency (Nano Banana 3) and can't take `--chroma-key` or
+  `--chroma-tolerance`; chroma-key can't key an 8K image (past the
+  25M-pixel limit).
+- **E_NATIVE_ALPHA_MISSING** — native mode got back an image with
+  no transparent pixels (or not a PNG) and no chroma-key fallback
+  ran (`--no-auto-retry`, `--history-continue`, or the fallback
+  request itself failed). Re-run, or use `--transparent-mode
+  chroma-key`.
 - **E_BAD_CHROMA_KEY** — `--chroma-key` must be a 6-digit hex
   color like `#ff00ff`. Named colors and shorthand `#f0f` are
   not accepted.
@@ -631,7 +677,7 @@ configuration:
 |---|---|
 | `NANOGEN_API_BASE` | Override the Gemini API base URL. Tests point at an in-process mock (`http://127.0.0.1:<port>`). |
 | `NANOGEN_RETRY_BASE_MS` | Base exponential-backoff delay in ms. Default 1000; tests set 5. |
-| `NANOGEN_FETCH_TIMEOUT_MS` | Per-attempt fetch timeout in ms. Default 120000. |
+| `NANOGEN_FETCH_TIMEOUT_MS` | Per-attempt fetch timeout in ms. Default 300000 (5 minutes; Google says 4K and 8K at high thinking can take several minutes). |
 | `NANOGEN_MAX_RETRIES` | Retry count. Default 3 (→ 4 total attempts); `0` makes a single attempt. |
 | `NANOGEN_DOTENV_PATH` | Pin `.env` resolution to a specific file; bypass the cwd/`__dirname` walker. Unset in production. Tests set it to a tempdir `.env` for hermetic isolation. Set to a nonexistent path to force the "no `.env` anywhere" path. |
 | `NANOGEN_STYLES_PATH` | Alternate path to a `styles.json` catalog. |

@@ -1,7 +1,7 @@
 {
   "name": "nanogen",
-  "version": "2026.11.6",
-  "description": "Generate and edit images with Google's Nano Banana (Gemini image models) through a zero-dependency CLI: 72 style presets, multi-image edits, multi-turn refinement, and chroma-key transparency. Requires a GEMINI_API_KEY.",
+  "version": "2026.12.11",
+  "description": "Generate and edit images with Google's Nano Banana (Gemini image models) through a zero-dependency CLI: 72 style presets, multi-image edits, multi-turn refinement, and transparent sprites (native on Nano Banana 3, chroma-key elsewhere). Requires a GEMINI_API_KEY.",
   "author": { "name": "zeveck" },
   "homepage": "https://github.com/zeveck/nanogen",
   "repository": "https://github.com/zeveck/nanogen",

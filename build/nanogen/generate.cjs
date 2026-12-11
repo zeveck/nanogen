@@ -8,7 +8,7 @@
 // Release version (CalVer YYYY.M.D). Keep in sync with package.json,
 // skills/.claude-plugin/plugin.json, and the first "## v" heading in CHANGELOG.md
 // (tests/test_version.cjs enforces this).
-const NANOGEN_VERSION = "2026.11.6";
+const NANOGEN_VERSION = "2026.12.11";
 
 const fs = require("fs");
 const path = require("path");
@@ -20,6 +20,7 @@ const magicBytes = require("./magicBytes.cjs");
 // ---------------------------------------------------------------------------
 
 const VALID_MODELS = [
+  "gemini-nano-banana-3",
   "gemini-nano-banana-2.1",
   "gemini-3.1-flash-lite-image",
   "gemini-3.1-flash-image",
@@ -31,24 +32,35 @@ const VALID_MODELS = [
 // Google ships a new image-gen model, update MODEL_ALIASES (and bump
 // VALID_MODELS) in one place; --model accepts either an alias or a full name.
 const MODEL_ALIASES = {
+  "nb3":   "gemini-nano-banana-3",        // Nano Banana 3 (GA 2026-12-08, paid tier only)
   "pro":   "gemini-3-pro-image",          // Nano Banana Pro (GA)
   "flash": "gemini-nano-banana-2.1",      // Nano Banana 2.1 (GA 2026-10-06)
   "lite":  "gemini-3.1-flash-lite-image", // Nano Banana 2 Lite (GA)
 };
-// Default model = Nano Banana 2.1, Google's replacement for Nano Banana 2
-// (gemini-3.1-flash-image, deprecated 2026-10-06 but still served). Pro
-// shows a small edge on fringe / vector / fluffy-subject chroma-key fidelity;
-// users who want it pass --model pro or set NANOGEN_MODEL=pro in their .env.
-// Lite is the fastest and cheapest, but Google says it is weaker with
-// several reference images and multi-turn edits.
-const DEFAULT_MODEL = "gemini-nano-banana-2.1";
+// Default model = Nano Banana 3, which Google recommends for new projects.
+// It costs the same as 2.1 at 1K/2K/4K, adds 8K, and is the only model with
+// a native transparent background (see NATIVE_ALPHA_MODELS). It is paid-tier
+// only, like 2.1 (alias flash, which stays available with no shutdown date).
+// Nano Banana 2 (gemini-3.1-flash-image) is deprecated since 2026-10-06 but
+// still served.
+// Pro shows a small edge on fringe / vector / fluffy subjects. Lite is the
+// fastest and cheapest, but Google says it is weaker with several reference
+// images and multi-turn edits.
+const DEFAULT_MODEL = "gemini-nano-banana-3";
 
-// Per-model limits the API enforces (checked live 2026-11-06). A model not
-// listed here accepts every size and thinking level nanogen knows.
+// Models that can return a transparent background themselves
+// (generationConfig.imageConfig.background = "TRANSPARENT", an RGBA PNG with
+// soft alpha). Others get --transparent through the chroma-key route.
+const NATIVE_ALPHA_MODELS = ["gemini-nano-banana-3"];
+
+// Per-model limits the API enforces (checked live 2026-11-06, and for Nano
+// Banana 3 on 2026-12-11). A model not listed here accepts every size and
+// thinking level nanogen knows.
 const MODEL_LIMITS = {
+  "gemini-nano-banana-3":        { sizes: ["1K", "2K", "4K", "8K"], thinking: ["minimal", "medium", "high"] },
   "gemini-nano-banana-2.1":      { sizes: ["1K", "2K", "4K"], thinking: ["minimal", "medium", "high"] },
   "gemini-3.1-flash-lite-image": { sizes: ["1K", "2K", "4K"], thinking: ["minimal", "high"] },
-  "gemini-3.1-flash-image":      { thinking: ["minimal", "high"] },
+  "gemini-3.1-flash-image":      { sizes: ["512", "1K", "2K", "4K"], thinking: ["minimal", "high"] },
   "gemini-3-pro-image":          { sizes: ["1K", "2K", "4K"], thinking: ["low", "medium", "high"] },
 };
 
@@ -67,7 +79,7 @@ const VALID_ASPECTS = [
 ];
 const DEFAULT_ASPECT = "1:1";
 
-const VALID_SIZES = ["512", "1K", "2K", "4K"];
+const VALID_SIZES = ["512", "1K", "2K", "4K", "8K"];
 const DEFAULT_SIZE = "1K";
 
 const VALID_THINKING = ["low", "medium", "high", "minimal"];
@@ -123,7 +135,7 @@ const BOOLEAN_FLAGS = new Set([
   "--dry-run", "--no-history", "--help", "-h", "--transparent",
   "--no-auto-retry", "--list-models",
 ]);
-const VALID_TRANSPARENT_MODES = ["chroma-key"];
+const VALID_TRANSPARENT_MODES = ["native", "chroma-key"];
 
 // ---------------------------------------------------------------------------
 // Style Catalog (Phase 2)
@@ -482,10 +494,10 @@ function validateArgs(args, stylesIndex) {
         `--output extension "${ext}" not in {${VALID_OUTPUT_EXTS.join(",")}}`);
     }
   }
-  // 4a. Transparency flags. --transparent enables chroma-key synthesis
-  // (Gemini has no native alpha, so this is the only mode for now). The
-  // --transparent-mode enum is reserved for a future "native" mode if
-  // Google ever ships alpha-capable output.
+  // 4a. Transparency flags. --transparent asks for a transparent PNG, made
+  // one of two ways: "native" (the model returns an RGBA PNG itself; Nano
+  // Banana 3 only) or "chroma-key" (the model paints a flat key color and
+  // nanogen keys it out). The mode is settled in 5a, once the model is known.
   const chromaFlagSet = args.chromaKey !== undefined ||
                         args.chromaTolerance !== undefined ||
                         args.transparentMode !== undefined;
@@ -494,10 +506,9 @@ function validateArgs(args, stylesIndex) {
       "--chroma-key, --chroma-tolerance, and --transparent-mode require --transparent");
   }
   if (args.transparent) {
-    // Mode: default to chroma-key when only --transparent is set; reject
-    // any other value (no native mode exists today).
-    if (args.transparentMode === undefined) args.transparentMode = "chroma-key";
-    if (!VALID_TRANSPARENT_MODES.includes(args.transparentMode)) {
+    // Mode value (the default is picked in 5a, after the model is known).
+    if (args.transparentMode !== undefined &&
+        !VALID_TRANSPARENT_MODES.includes(args.transparentMode)) {
       return fail("E_BAD_TRANSPARENT_MODE",
         `--transparent-mode "${args.transparentMode}" not in {${VALID_TRANSPARENT_MODES.join(",")}}`);
     }
@@ -509,6 +520,7 @@ function validateArgs(args, stylesIndex) {
         `--transparent requires --output ending in .png (got "${outExt}")`);
     }
     // --chroma-key validation: hex regex
+    args.chromaKeyExplicit = args.chromaKey != null;
     const ck = args.chromaKey == null ? DEFAULT_CHROMA_KEY : args.chromaKey;
     if (!/^#[0-9a-fA-F]{6}$/.test(ck)) {
       return fail("E_BAD_CHROMA_KEY",
@@ -531,13 +543,6 @@ function validateArgs(args, stylesIndex) {
       }
     }
     args.chromaTolerance = tol;
-    // --region with --transparent: semantics conflict. The whole-canvas
-    // chroma prompt suffix and a "modify part of the canvas" instruction
-    // pull in opposite directions. Reject explicitly.
-    if (Array.isArray(args.region) && args.region.length > 0) {
-      return fail("E_TRANSPARENT_REGION_CONFLICT",
-        "--transparent cannot be combined with --region (whole-canvas chroma key conflicts with regional edits)");
-    }
   }
   // 5. --model: apply NANOGEN_MODEL env override when --model is unset,
   // then resolve any alias to its full model name. After this rule,
@@ -556,6 +561,41 @@ function validateArgs(args, stylesIndex) {
     args.model = resolved;
   }
   const model = args.model || DEFAULT_MODEL;
+  // 5a. Transparency mode. Native where the model has it, unless the user
+  // asked for chroma-key (by mode, or by tuning --chroma-key/--chroma-tolerance);
+  // chroma-key everywhere else.
+  if (args.transparent) {
+    const nativeOk = NATIVE_ALPHA_MODELS.includes(model);
+    const chromaTuned = args.chromaKeyExplicit || args.chromaToleranceExplicit;
+    if (args.transparentMode === undefined) {
+      args.transparentMode = nativeOk && !chromaTuned ? "native" : "chroma-key";
+    }
+    if (args.transparentMode === "native") {
+      if (!nativeOk) {
+        return fail("E_BAD_TRANSPARENT_MODE",
+          `--transparent-mode native needs a model with native transparency (${NATIVE_ALPHA_MODELS.join(", ")}); ${model} uses chroma-key`);
+      }
+      if (chromaTuned) {
+        return fail("E_BAD_TRANSPARENT_MODE",
+          "--chroma-key and --chroma-tolerance only apply to --transparent-mode chroma-key");
+      }
+    } else {
+      // --region with chroma-key: semantics conflict. The whole-canvas
+      // chroma prompt suffix and a "modify part of the canvas" instruction
+      // pull in opposite directions. Reject explicitly. (Native mode adds
+      // nothing to the prompt, so a region edit is fine there.)
+      if (Array.isArray(args.region) && args.region.length > 0) {
+        return fail("E_TRANSPARENT_REGION_CONFLICT",
+          "--transparent cannot be combined with --region in chroma-key mode (whole-canvas chroma key conflicts with regional edits)");
+      }
+      // 8K is past the chroma-keyer's pixel limit; fail before paying for it.
+      // (Only Nano Banana 3 has 8K; other models fail rule 8 below.)
+      if (nativeOk && (args.size || DEFAULT_SIZE) === "8K") {
+        return fail("E_BAD_TRANSPARENT_MODE",
+          "--transparent-mode chroma-key can't key an 8K image; use native mode or --size 4K");
+      }
+    }
+  }
   // 5b. --style slug not in catalog (Phase 2)
   if (stylesIndex && args.styles && args.styles.length > 0) {
     for (const slug of args.styles) {
@@ -582,7 +622,8 @@ function validateArgs(args, stylesIndex) {
   if (limits.sizes && !limits.sizes.includes(size)) {
     return fail("E_SIZE_MODEL_MISMATCH",
       `--size ${size} not available on ${model}; it takes ${limits.sizes.join(", ")}` +
-      (size === "512" ? ". 512 needs --model gemini-3.1-flash-image" : ""));
+      (size === "512" ? ". 512 needs --model gemini-3.1-flash-image" : "") +
+      (size === "8K" ? ". 8K needs --model gemini-nano-banana-3 (alias nb3)" : ""));
   }
   // 9. --thinking not in valid set (only if set)
   if (args.thinking !== undefined && !VALID_THINKING.includes(args.thinking)) {
@@ -729,10 +770,12 @@ function printHelp() {
     "                           Valid: " + VALID_ASPECTS.join(", "),
     "  --size <level>           Image size. Default: " + DEFAULT_SIZE + ".",
     "                           Valid: " + VALID_SIZES.join(", ") + " (UPPERCASE K required).",
-    "                           512 is flash-3.1 only.",
+    "                           512 is gemini-3.1-flash-image only; 8K is gemini-nano-banana-3 only.",
     "  --thinking <level>       Thinking level. Omitted → API default.",
     "                           Valid: " + VALID_THINKING.join(", ") + ".",
-    "                           'minimal' is flash-3.1 only.",
+    "                           Each model takes a subset: Nano Banana 3 and 2.1",
+    "                           minimal/medium/high; Lite and 3.1 Flash minimal/high;",
+    "                           Pro low/medium/high.",
     "  --seed <int>             Integer seed.",
     "  --temperature <float>    Sampling temperature.",
     "  --style <slug>           Style preset (repeatable). See styles.json.",
@@ -752,13 +795,14 @@ function printHelp() {
     "                           multi-turn edit (round-trips the prior",
     "                           thoughtSignature). Mutually exclusive",
     "                           with --history-parent.",
-    "  --transparent            Synthesize a transparent background via",
-    "                           chroma-keying (Gemini lacks native alpha).",
-    "                           Requires --output ending in .png. Cannot",
-    "                           be combined with --region.",
-    "  --transparent-mode <m>   Reserved for future modes. Valid: " + VALID_TRANSPARENT_MODES.join(", ") + ".",
-    "                           Default when --transparent set: chroma-key.",
-    "  --chroma-key <#rrggbb>   Hex color used as the chroma key.",
+    "  --transparent            Transparent background. Requires --output",
+    "                           ending in .png. Nano Banana 3 makes it",
+    "                           natively (soft edges); other models use",
+    "                           chroma-keying (hard edges, no --region).",
+    "  --transparent-mode <m>   Valid: " + VALID_TRANSPARENT_MODES.join(", ") + ". Default: native on",
+    "                           " + NATIVE_ALPHA_MODELS.join(", ") + ", chroma-key elsewhere (or when",
+    "                           --chroma-key/--chroma-tolerance is given).",
+    "  --chroma-key <#rrggbb>   Hex color used as the chroma key (chroma-key mode).",
     "                           Default: " + DEFAULT_CHROMA_KEY + " (magenta — rare in natural imagery).",
     "  --chroma-tolerance <n>   Integer 0-" + MAX_CHROMA_TOLERANCE + ". RGB distance threshold.",
     "                           Default: " + DEFAULT_CHROMA_TOLERANCE + ". Setting this explicitly DISABLES",
@@ -889,7 +933,9 @@ function composePromptText(args, stylesIndex) {
   // --history-continue) gets the "Replace the background with..." variant;
   // text-to-image and continuation get the "Solid flat ... canvas" form.
   // Validation has already canonicalized chromaKey to lowercase hex.
-  if (args.transparent) {
+  // Native transparency needs no prompt help (Google warns that words like
+  // "white background" can fringe the edges), so it adds nothing here.
+  if (args.transparent && args.transparentMode !== "native") {
     const color = args.chromaKey;
     if (hasImage && !hasContinuation) {
       promptText = promptText +
@@ -969,6 +1015,9 @@ function buildGenerateRequestFromMaterials(args, imageMaterials, stylesIndex) {
     },
     candidateCount: 1,
   };
+  if (args.transparent && args.transparentMode === "native") {
+    generationConfig.imageConfig.background = "TRANSPARENT";
+  }
 
   // Optional fields — only present when the user set them. The plan pins
   // goldens for both the present and absent cases.
@@ -1177,6 +1226,9 @@ function buildContinuationRequestFromMaterials(
     },
     candidateCount: 1,
   };
+  if (args.transparent && args.transparentMode === "native") {
+    generationConfig.imageConfig.background = "TRANSPARENT";
+  }
   if (args.thinking !== undefined) {
     generationConfig.thinkingConfig = { thinkingLevel: args.thinking };
   }
@@ -1476,7 +1528,7 @@ function getRetryConfig() {
                  Number.isInteger(maxRetries) && maxRetries >= 0
       ? maxRetries : 3,
     BASE_DELAY_MS: Number(process.env.NANOGEN_RETRY_BASE_MS) || 1000,
-    FETCH_TIMEOUT_MS: Number(process.env.NANOGEN_FETCH_TIMEOUT_MS) || 120000,
+    FETCH_TIMEOUT_MS: Number(process.env.NANOGEN_FETCH_TIMEOUT_MS) || 300000, // Google: 4K/8K at high thinking can take minutes
   };
 }
 
@@ -2434,6 +2486,77 @@ function chromaKeyAnyImage(buffer, mimeType, { chromaKey, tolerance, autoExpand 
   };
 }
 
+// Native transparency check (Nano Banana 3, imageConfig.background =
+// "TRANSPARENT"). The API should return an RGBA PNG; this confirms it did
+// and that some pixels really are see-through, so an opaque result can fall
+// back to chroma-key instead of being saved as a "transparent" sprite.
+// Returns { ok: true, stats } or { ok: false, reason }.
+function checkNativeAlpha(buffer, mimeType) {
+  if (mimeType !== "image/png" || !Buffer.isBuffer(buffer) ||
+      buffer.length < 33 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return { ok: false, reason: `expected a PNG with alpha, got ${mimeType || "unknown"}` };
+  }
+  const colorType = buffer[25]; // IHDR data starts at byte 16; color type is its 10th byte
+  const width = buffer.readUInt32BE(16);
+  const height = buffer.readUInt32BE(20);
+  if (colorType !== 6 && colorType !== 4 && !buffer.includes(Buffer.from("tRNS"))) {
+    return { ok: false, reason: `PNG has no alpha channel (color type ${colorType})` };
+  }
+  const stats = { width, height };
+  if (width * height > MAX_CHROMA_KEY_PIXELS) {
+    // Too big to decode here (8K); the alpha channel is there, trust it.
+    stats.checked = false;
+    return { ok: true, stats };
+  }
+  let parsed;
+  try {
+    parsed = parsePng(buffer);
+  } catch (_) {
+    stats.checked = false; // a PNG layout we can't decode; it does have alpha
+    return { ok: true, stats };
+  }
+  let clear = 0, partial = 0;
+  const { rgba } = parsed;
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] === 0) clear++;
+    else if (rgba[i] < 255) partial++;
+  }
+  const n = width * height;
+  if (clear + partial === 0) {
+    return { ok: false, reason: "PNG came back fully opaque" };
+  }
+  stats.checked = true;
+  stats.transparentPercent = Math.round((clear / n) * 1000) / 10;
+  stats.softEdgePercent = Math.round((partial / n) * 1000) / 10;
+  return { ok: true, stats };
+}
+
+// Send one generateContent request and parse it. Used by the native-alpha
+// fallback. Returns { ok: true, parsed } or { ok: false, error }.
+async function fetchAndParseOnce(url, realHeaders, body) {
+  let res;
+  try {
+    res = await fetchWithRetry(url, {
+      method: "POST",
+      headers: realHeaders,
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    return { ok: false, error: `HTTP: ${err && err.message || String(err)}` };
+  }
+  if (res.status < 200 || res.status >= 300) {
+    return { ok: false, error: `HTTP ${res.status}: ${String(res.bodyText || "").slice(0, 300)}` };
+  }
+  let json;
+  try { json = JSON.parse(res.bodyText); }
+  catch (e) { return { ok: false, error: "response unparseable" }; }
+  const parsed = parseResponse(json);
+  if (parsed.refusalReason || !parsed.image) {
+    return { ok: false, error: parsed.refusalReason || "no image returned" };
+  }
+  return { ok: true, parsed };
+}
+
 // One additional HTTP attempt + keying, used by the auto-retry path in
 // runHttpFlow when the first attempt's qualityClass is "edge-spill". Bounded
 // to a single call — never recursive. Returns:
@@ -2823,8 +2946,8 @@ async function runHttpFlow(args, stylesIndex) {
     return 1;
   }
 
-  const parsed = parseResponse(json);
-  const composedPrompt = composePromptText(args, stylesIndex);
+  let parsed = parseResponse(json);
+  let composedPrompt = composePromptText(args, stylesIndex);
   const historyId = deriveHistoryId(args);
   const cwd = process.cwd();
   // In continuation mode, the prior entry's id becomes this entry's
@@ -2874,9 +2997,39 @@ async function runHttpFlow(args, stylesIndex) {
   //       disagrees with the declared extension, rename the output
   //       file to match (see the multi-paragraph rationale below the
   //       transparency block).
+  // (N) Native transparency: keep the model's RGBA PNG as it is. If it
+  // came back without real transparency, fall back to chroma-key once: a
+  // fresh request with the key-color prompt, then path (A) below.
+  let nativeStats = null;
+  let nativeFallback = null;
+  if (args.transparent && args.transparentMode === "native") {
+    const check = checkNativeAlpha(parsed.image, parsed.responseMimeType);
+    if (check.ok) {
+      nativeStats = check.stats;
+    } else if (args.noAutoRetry || args.historyContinue) {
+      emitError("E_NATIVE_ALPHA_MISSING",
+        `native transparency failed: ${check.reason}. Re-run, or use --transparent-mode chroma-key.`);
+      return 1;
+    } else {
+      process.stderr.write(
+        `nanogen: native transparency failed (${check.reason}); retrying once with chroma-key.\n`);
+      args.transparentMode = "chroma-key";
+      body = buildGenerateRequestFromMaterials(args, imageMaterials, stylesIndex).body;
+      const again = await fetchAndParseOnce(url, realHeaders, body);
+      if (!again.ok) {
+        emitError("E_NATIVE_ALPHA_MISSING",
+          `native transparency failed (${check.reason}) and the chroma-key retry failed: ${again.error}`);
+        return 1;
+      }
+      parsed = again.parsed;
+      composedPrompt = composePromptText(args, stylesIndex);
+      nativeFallback = check.reason;
+    }
+  }
+
   let chromaStats = null;
   let outputBytes = parsed.image;
-  if (args.transparent) {
+  if (args.transparent && args.transparentMode === "chroma-key") {
     const keyOpts = {
       chromaKey: args.chromaKey,
       tolerance: args.chromaTolerance,
@@ -3080,6 +3233,11 @@ async function runHttpFlow(args, stylesIndex) {
     refusalReason: null,
   };
   if (renameInfo) payload.renamed = renameInfo;
+  if (args.transparent) {
+    payload.transparentMode = args.transparentMode;
+    if (nativeStats) payload.native = nativeStats;
+    if (nativeFallback) payload.nativeFallback = nativeFallback;
+  }
   if (chromaStats) payload.chroma = chromaStats;
   if (historyWarning) payload.historyWarning = historyWarning;
   process.stdout.write(JSON.stringify(payload) + "\n");
@@ -3132,6 +3290,7 @@ module.exports = {
   OUTPUT_FORMAT_TO_MIME,
   // Chroma-key transparency:
   chromaKeyAnyImage,
+  checkNativeAlpha,
   parsePng,
   encodeRgbaPng,
   parseJpeg,

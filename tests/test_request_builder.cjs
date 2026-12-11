@@ -305,11 +305,58 @@ test("NANOGEN_API_BASE override is respected by the pure builder", () => {
       stylesIndex
     );
     assert.equal(r.url,
-      "http://127.0.0.1:9999/v1beta/models/gemini-nano-banana-2.1:generateContent");
+      "http://127.0.0.1:9999/v1beta/models/gemini-nano-banana-3:generateContent");
   });
 });
 
 // 12. Placeholder API key pins into golden.
+test("native --transparent adds imageConfig.background and no chroma prompt", () => {
+  withCleanEnv(() => {
+    const r = gen.buildGenerateRequestFromMaterials(
+      baseArgs({ prompt: "a goblin", output: "g.png", transparent: true,
+        transparentMode: "native", chromaKey: "#ff00ff" }),
+      [], stylesIndex);
+    assert.equal(r.body.generationConfig.imageConfig.background, "TRANSPARENT");
+    assert.equal(r.body.contents[0].parts[0].text, "a goblin");
+    const c = gen.buildGenerateRequestFromMaterials(
+      baseArgs({ prompt: "a goblin", output: "g.png", transparent: true,
+        transparentMode: "chroma-key", chromaKey: "#ff00ff" }),
+      [], stylesIndex);
+    assert.equal(c.body.generationConfig.imageConfig.background, undefined);
+    assert.match(c.body.contents[0].parts[0].text, /chroma-key background/);
+  });
+});
+
+test("native --transparent carries into a --history-continue request", () => {
+  withCleanEnv(() => {
+    const r = gen.buildContinuationRequestFromMaterials(
+      baseArgs({ prompt: "add a hat", output: "h.png", transparent: true,
+        transparentMode: "native", chromaKey: "#ff00ff" }),
+      [], stylesIndex,
+      { prompt: "a goblin", thoughtSignature: "sig" },
+      fs.readFileSync(TINY_PNG), "image/png");
+    assert.equal(r.body.generationConfig.imageConfig.background, "TRANSPARENT");
+    assert.equal(r.body.contents[2].parts[0].text, "add a hat");
+  });
+});
+
+test("checkNativeAlpha: accepts RGBA with see-through pixels, refuses opaque/JPEG", () => {
+  const w = 4, h = 4;
+  const rgba = Buffer.alloc(w * h * 4, 255);
+  rgba[3] = 0;      // one clear pixel
+  rgba[7] = 128;    // one soft pixel
+  const good = gen.checkNativeAlpha(gen.encodeRgbaPng({ width: w, height: h, rgba }), "image/png");
+  assert.equal(good.ok, true);
+  assert.equal(good.stats.checked, true);
+  assert.equal(good.stats.transparentPercent, 6.3);
+  assert.equal(good.stats.softEdgePercent, 6.3);
+  const opaque = gen.checkNativeAlpha(
+    gen.encodeRgbaPng({ width: w, height: h, rgba: Buffer.alloc(w * h * 4, 255) }), "image/png");
+  assert.equal(opaque.ok, false);
+  assert.match(opaque.reason, /opaque/);
+  assert.equal(gen.checkNativeAlpha(fs.readFileSync(TINY_PNG), "image/jpeg").ok, false);
+});
+
 test("headers carry <resolved-at-send-time> placeholder", () => {
   withCleanEnv(() => {
     const r = gen.buildGenerateRequestFromMaterials(

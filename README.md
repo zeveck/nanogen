@@ -18,7 +18,7 @@ API.
 |-------|----------|----------|-----------|
 | [`imagegen`](https://github.com/zeveck/imagegen) (archived) | OpenAI `gpt-image-1` | Nothing now: OpenAI shut `gpt-image-1` down on 2026-10-23 | Use `imagegen2` instead |
 | [`imagegen2`](https://github.com/zeveck/imagegen2) | OpenAI GPT Image 2.6 (`gpt-image-2.6-flare` default) | Current OpenAI image path, flexible sizes up to 4K-class outputs, high-fidelity edits, native transparency with soft edges | Costs more per image than nanogen's default |
-| `nanogen` | Google Gemini / Nano Banana image models | Rich style catalog, natural-language edits, multi-image composition, multi-turn refinement, transparent sprites via built-in chroma-key (no native alpha) | Returns JPEG by default; transparent output is binary-alpha only — soft/fluffy edges will fringe |
+| `nanogen` | Google Gemini / Nano Banana image models (Nano Banana 3 default) | Rich style catalog, natural-language edits, multi-image composition, multi-turn refinement, sizes up to 8K, transparent sprites with soft edges (native on Nano Banana 3) | Returns JPEG by default; on other models transparency is chroma-keyed, so soft or fluffy edges fringe |
 
 For sprite-sheet animation built on top of `imagegen2`, see
 [`anim8gen`](https://github.com/zeveck/anim8gen). For game audio, see
@@ -262,13 +262,14 @@ Get a key at <https://aistudio.google.com/app/apikey>. See
 
 | Alias | Model | 1K image cost | When |
 |---|---|---|---|
-| `flash` *(default)* | `gemini-nano-banana-2.1` (Nano Banana 2.1) | see Google's pricing | Most work. Google's replacement for Nano Banana 2; no 512 size |
-| `lite` | `gemini-3.1-flash-lite-image` (Nano Banana 2 Lite) | see Google's pricing | Fastest drafts; weaker with several references and multi-turn edits |
+| `nb3` *(default)* | `gemini-nano-banana-3` (Nano Banana 3) | **$0.034** | Most work. Google's pick for new projects: native transparent backgrounds, sizes up to 8K ($0.34), up to 14 reference images. Paid tier only |
+| `flash` | `gemini-nano-banana-2.1` (Nano Banana 2.1) | $0.034 | The previous default, still served; same price, no 8K, no native transparency |
+| `lite` | `gemini-3.1-flash-lite-image` (Nano Banana 2 Lite) | $0.034 | Fastest drafts; weaker with several references and multi-turn edits |
 | `pro` | `gemini-3-pro-image` (Nano Banana Pro) | **$0.134** | Small quality edge on fringe-sensitive subjects (vector edges, fluffy fur, text) |
 | — | `gemini-3.1-flash-image` (Nano Banana 2) | $0.067 | Deprecated by Google on 2026-10-06 but still served; the only model with `--size 512` |
 
 Set `NANOGEN_MODEL=pro` in `.env` to switch your default, or `--model pro` per
-call. `NANOGEN_MODEL=gemini-3.1-flash-image` keeps the pre-2026.11.6 default. `nanogen --list-models` shows what your key can access.
+call. `NANOGEN_MODEL=flash` keeps the previous default (Nano Banana 2.1). `nanogen --list-models` shows what your key can access.
 
 ---
 
@@ -318,11 +319,14 @@ whether a key would resolve.
 
 ## Transparent backgrounds — what to expect
 
-Nano Banana doesn't produce transparent PNGs natively. nanogen works
-around it the way the VFX industry has since green-screen weather
-forecasts: **chroma keying.** It tells the model to paint a flat
-magenta backdrop, then strips that color out and saves a PNG with
-alpha. Just ask for transparency in your prompt — no flags needed:
+Nano Banana 3, the default, makes transparent PNGs itself, with soft
+edges: glows, smoke and fur fade out properly instead of being cut. The
+other models can't, so for them nanogen works around it the way the VFX
+industry has since green-screen weather forecasts: **chroma keying.** It
+tells the model to paint a flat magenta backdrop, then strips that color
+out and saves a PNG with alpha. If Nano Banana 3 ever hands back a
+picture without transparency, nanogen falls back to chroma keying on its
+own. Just ask for transparency in your prompt — no flags needed:
 
 ```
 /nanogen transparent goblin warrior sprite, pixel art
@@ -331,11 +335,12 @@ alpha. Just ask for transparency in your prompt — no flags needed:
 ```
 
 Words like *transparent*, *alpha*, *no background*, *sprite*, *for
-overlay*, or *cutout* engage the pipeline automatically. Most
-subjects come out clean on the first or second try (nanogen retries
-behind the scenes if the first attempt looks fringed).
+overlay*, or *cutout* engage the pipeline automatically. With chroma
+keying, most subjects come out clean on the first or second try (nanogen
+retries behind the scenes if the first attempt looks fringed).
 
-The honest caveats: alpha is **binary** (no soft edges), and fuzzy
+The honest caveats for chroma keying (other models): alpha is **binary**
+(no soft edges), and fuzzy
 silhouettes (white fur, smoke, wispy hair) or subjects whose colors
 match the key will show a faint halo. Render at a larger `--size` if
 fringe matters. See
@@ -351,7 +356,7 @@ for the algorithmic details.
 - Natural-language edits to existing images, including regional edits
 - Multi-image composition (up to 14 references per call)
 - Iterative refinement of a single image across turns
-- Sprite/icon work with transparent backgrounds (chroma-keyed; see above)
+- Sprite/icon work with transparent backgrounds (native on Nano Banana 3; see above)
 
 Sprite-sheet animation isn't supported — see
 [`anim8gen`](https://github.com/zeveck/anim8gen).
